@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { DupPromptState, NavConnectionState, PlaylistSummary, SettingsState } from '../types';
 import { rpc } from '../bridge/rpc';
 import { fmtNum, t, LangCode } from '../i18n/strings';
+import { Icon } from './Icons';
 
 export interface SetupModalProps {
   open: boolean;
@@ -115,6 +116,7 @@ export function SetupDialog({ open, lang, settings, navConnection, onClose }: Se
   const [importNote, setImportNote] = useState('');
   const [importing, setImporting] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
   const [errMsg, setErrMsg] = useState('');
 
   useEffect(() => {
@@ -126,9 +128,14 @@ export function SetupDialog({ open, lang, settings, navConnection, onClose }: Se
       setDrafts(init.drafts);
       setSelectedId(init.activeId);
       setImportNote('');
+      setShowPassword(false);
       setErrMsg('');
     }
   }, [open, settings]);
+
+  useEffect(() => {
+    setShowPassword(false);
+  }, [selectedId]);
 
   const currentDraft = drafts.find((d) => d.id === selectedId) || drafts[0];
 
@@ -254,6 +261,7 @@ export function SetupDialog({ open, lang, settings, navConnection, onClose }: Se
                 key={m}
                 type="button"
                 className={`seg-btn ${themeMode === m ? 'active' : ''}`}
+                aria-pressed={themeMode === m}
                 onClick={() => setThemeMode(m)}
               >
                 {m === 0 ? t(lang, 'setup.system') : m === 1 ? t(lang, 'setup.dark') : t(lang, 'setup.light')}
@@ -266,6 +274,7 @@ export function SetupDialog({ open, lang, settings, navConnection, onClose }: Se
                 key={l}
                 type="button"
                 className={`seg-btn ${languageMode === l ? 'active' : ''}`}
+                aria-pressed={languageMode === l}
                 onClick={() => setLanguageMode(l)}
               >
                 {l === 'auto' ? t(lang, 'setup.lang_auto') : l === 'en' ? t(lang, 'setup.lang_en') : t(lang, 'setup.lang_zh')}
@@ -280,6 +289,7 @@ export function SetupDialog({ open, lang, settings, navConnection, onClose }: Se
             <button
               type="button"
               className={`source-card ${sources === 'local' ? 'active' : ''}`}
+              aria-pressed={sources === 'local'}
               onClick={() => setSources('local')}
             >
               <strong>{t(lang, 'source.local')}</strong>
@@ -288,6 +298,7 @@ export function SetupDialog({ open, lang, settings, navConnection, onClose }: Se
             <button
               type="button"
               className={`source-card ${sources === 'both' ? 'active' : ''}`}
+              aria-pressed={sources === 'both'}
               onClick={() => setSources('both')}
             >
               <strong>{t(lang, 'setup.both')}</strong>
@@ -352,6 +363,7 @@ export function SetupDialog({ open, lang, settings, navConnection, onClose }: Se
               <input
                 type="url"
                 className="field-input"
+                autoComplete="url"
                 placeholder="https://music.example.com"
                 value={currentDraft.server}
                 onInput={(e) => updateCurrent({ server: (e.currentTarget as HTMLInputElement).value })}
@@ -362,23 +374,41 @@ export function SetupDialog({ open, lang, settings, navConnection, onClose }: Se
               <input
                 type="text"
                 className="field-input"
+                autoComplete="username"
                 value={currentDraft.user}
                 onInput={(e) => updateCurrent({ user: (e.currentTarget as HTMLInputElement).value })}
               />
             </label>
             <label className="field-label">
               <span>{t(lang, 'setup.password')}</span>
-              <input
-                type="password"
-                className="field-input"
-                placeholder={currentDraft.hasSavedPassword ? t(lang, 'setup.keep_password') : ''}
-                value={currentDraft.password}
-                onInput={(e) => updateCurrent({ password: (e.currentTarget as HTMLInputElement).value })}
-              />
+              <div className="password-field-wrap">
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  className="field-input"
+                  autoComplete="current-password"
+                  placeholder={currentDraft.hasSavedPassword ? t(lang, 'setup.keep_password') : ''}
+                  value={currentDraft.password}
+                  onInput={(e) => updateCurrent({ password: (e.currentTarget as HTMLInputElement).value })}
+                />
+                <button
+                  type="button"
+                  className="password-toggle-btn"
+                  aria-label={showPassword ? t(lang, 'aria.hide_password') : t(lang, 'aria.show_password')}
+                  aria-pressed={showPassword}
+                  onClick={() => setShowPassword((v) => !v)}
+                >
+                  <Icon name={showPassword ? 'eyeOff' : 'eye'} size={16} />
+                </button>
+              </div>
             </label>
 
             <div className="conn-row">
-              <button type="button" className="action-outline-btn" onClick={handleTest}>
+              <button
+                type="button"
+                className="action-outline-btn"
+                disabled={navConnection.status === 'testing'}
+                onClick={handleTest}
+              >
                 {t(lang, 'setup.test')}
               </button>
               <span className={`conn-status ${navConnection.status}`}>{errMsg || connLabel}</span>
@@ -429,24 +459,35 @@ export function PlaylistPromptDialog({
   const inputRef = useRef<HTMLInputElement>(null);
   const [name, setName] = useState(initialName);
   const [err, setErr] = useState('');
+  const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
     if (open) {
       setName(initialName);
       setErr('');
+      setSubmitting(false);
       window.setTimeout(() => inputRef.current?.select(), 10);
     }
   }, [open, initialName]);
 
   const handleSubmit = async (ev: Event) => {
     ev.preventDefault();
+    if (submitting) return;
     const trimmed = name.trim();
-    if (!trimmed) return;
+    if (!trimmed) {
+      setErr(t(lang, 'err.pl_name_required'));
+      inputRef.current?.focus();
+      return;
+    }
+    setSubmitting(true);
+    setErr('');
     try {
       await onSubmit(trimmed);
       handleClose();
     } catch (e: unknown) {
       setErr(e instanceof Error ? e.message : 'Failed');
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -465,16 +506,23 @@ export function PlaylistPromptDialog({
           ref={inputRef}
           type="text"
           className="field-input"
+          aria-label={t(lang, 'dlg.pl_name_label')}
+          placeholder={t(lang, 'dlg.pl_name_placeholder')}
+          aria-invalid={Boolean(err)}
+          aria-describedby={err ? 'pl-prompt-err' : undefined}
           value={name}
           maxLength={160}
-          onInput={(e) => setName((e.currentTarget as HTMLInputElement).value)}
+          onInput={(e) => {
+            setName((e.currentTarget as HTMLInputElement).value);
+            if (err) setErr('');
+          }}
         />
-        {err && <div className="dlg-err">{err}</div>}
+        {err && <div id="pl-prompt-err" className="dlg-err" role="alert">{err}</div>}
         <div className="dlg-footer">
           <button type="button" className="action-outline-btn" onClick={handleClose}>
             {t(lang, 'btn.cancel')}
           </button>
-          <button type="submit" className="primary-btn">
+          <button type="submit" className="primary-btn" disabled={submitting}>
             {mode === 'rename' ? t(lang, 'btn.rename') : t(lang, 'btn.create')}
           </button>
         </div>
@@ -499,6 +547,11 @@ export function DeletePlaylistDialog({
   onClose
 }: DeletePlaylistDialogProps): JSX.Element {
   const { ref, dismiss: handleClose, dialogProps } = useModalDialog(Boolean(playlist), onClose);
+  const [deleting, setDeleting] = useState(false);
+
+  useEffect(() => {
+    setDeleting(false);
+  }, [playlist]);
 
   return (
     <dialog
@@ -515,15 +568,19 @@ export function DeletePlaylistDialog({
             : ''}
         </p>
         <div className="dlg-footer">
-          <button type="button" className="action-outline-btn" onClick={handleClose}>
+          <button type="button" className="action-outline-btn" disabled={deleting} onClick={handleClose}>
             {t(lang, 'btn.cancel')}
           </button>
           <button
             type="button"
             className="primary-btn danger"
+            disabled={deleting}
             onClick={() => {
-              if (!playlist) return;
-              void onConfirm(playlist).then(handleClose);
+              if (!playlist || deleting) return;
+              setDeleting(true);
+              void onConfirm(playlist)
+                .then(handleClose)
+                .finally(() => setDeleting(false));
             }}
           >
             {t(lang, 'btn.delete')}
@@ -555,36 +612,173 @@ export function ContextPopupMenu({
   onClose: () => void;
 }): JSX.Element {
   const ref = useRef<HTMLDivElement>(null);
+  const openerRef = useRef<HTMLElement | null>(null);
+  const subMenuRef = useRef<HTMLDivElement>(null);
+  const focusSubFirstRef = useRef(false);
   const [openSubIdx, setOpenSubIdx] = useState<number | null>(null);
+  const [menuRect, setMenuRect] = useState<{ left: number; right: number; top: number; width: number } | null>(null);
+  const [subAnchorTop, setSubAnchorTop] = useState<number>(8);
+
+  const getMainButtons = (): HTMLButtonElement[] => {
+    const el = ref.current;
+    if (!el) return [];
+    return Array.from(el.querySelectorAll<HTMLButtonElement>(':scope > .popup-entry-wrap > button[role="menuitem"]'));
+  };
+
+  const getSubButtons = (): HTMLButtonElement[] => {
+    const el = subMenuRef.current;
+    if (!el) return [];
+    return Array.from(el.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]'));
+  };
+
+  useEffect(() => {
+    openerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const raf = window.requestAnimationFrame(() => {
+      getMainButtons()[0]?.focus();
+    });
+    return () => {
+      window.cancelAnimationFrame(raf);
+      const opener = openerRef.current;
+      if (opener && opener.isConnected) {
+        const active = document.activeElement;
+        if (!active || active === document.body || ref.current?.contains(active)) {
+          opener.focus();
+        }
+      }
+    };
+  }, []);
 
   useEffect(() => {
     setOpenSubIdx(null);
   }, [x, y, items]);
 
   useEffect(() => {
+    if (openSubIdx !== null && focusSubFirstRef.current) {
+      focusSubFirstRef.current = false;
+      const raf = window.requestAnimationFrame(() => {
+        getSubButtons()[0]?.focus();
+      });
+      return () => window.cancelAnimationFrame(raf);
+    }
+  }, [openSubIdx]);
+
+  useEffect(() => {
     const close = () => onClose();
     const onDown = (ev: MouseEvent) => {
       if (ref.current && !ref.current.contains(ev.target as Node)) onClose();
     };
+    const onAnyScroll = (ev: Event) => {
+      const target = ev.target as Node | null;
+      if (target && ref.current?.contains(target)) return;
+      onClose();
+    };
     document.addEventListener('pointerdown', onDown);
+    document.addEventListener('scroll', onAnyScroll, true);
     window.addEventListener('resize', close);
     return () => {
       document.removeEventListener('pointerdown', onDown);
+      document.removeEventListener('scroll', onAnyScroll, true);
       window.removeEventListener('resize', close);
     };
   }, [onClose]);
 
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const maxMenuW = Math.min(260, Math.max(160, vw - 16));
   const sepCount = items.filter((it) => it.sepBefore).length;
-  const left = Math.min(Math.max(8, x), Math.max(8, window.innerWidth - 268));
+  const left = Math.min(Math.max(8, x), Math.max(8, vw - maxMenuW - 8));
   const estHeight = items.length * 36 + sepCount * 10 + 20;
-  const top = Math.min(Math.max(8, y), Math.max(8, window.innerHeight - estHeight));
-  const openSubRight = left + 260 + 224 <= window.innerWidth;
+  const top = Math.min(Math.max(8, y), Math.max(8, vh - estHeight));
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    setMenuRect({ left: r.left, right: r.right, top: r.top, width: r.width });
+  }, [left, top, items]);
+
+  const openSub = (idx: number, el: HTMLElement | null, focusFirst = false) => {
+    focusSubFirstRef.current = focusFirst;
+    setOpenSubIdx(idx);
+    if (el) {
+      setSubAnchorTop(Math.round(el.getBoundingClientRect().top - 4));
+    } else {
+      setSubAnchorTop(top + idx * 36);
+    }
+  };
+
+  const handleMainKeyDown = (ev: KeyboardEvent, idx: number, item: PopupMenuItem) => {
+    const btns = getMainButtons();
+    if (btns.length === 0) return;
+    if (ev.key === 'ArrowDown') {
+      ev.preventDefault();
+      btns[(idx + 1) % btns.length]?.focus();
+    } else if (ev.key === 'ArrowUp') {
+      ev.preventDefault();
+      btns[(idx - 1 + btns.length) % btns.length]?.focus();
+    } else if (ev.key === 'Home') {
+      ev.preventDefault();
+      btns[0]?.focus();
+    } else if (ev.key === 'End') {
+      ev.preventDefault();
+      btns[btns.length - 1]?.focus();
+    } else if (ev.key === 'ArrowRight' && item.submenu) {
+      ev.preventDefault();
+      openSub(idx, ev.currentTarget as HTMLElement, true);
+    } else if (ev.key === 'Escape') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      onClose();
+    }
+  };
+
+  const handleSubKeyDown = (ev: KeyboardEvent, parentIdx: number, sIdx: number) => {
+    const subBtns = getSubButtons();
+    if (ev.key === 'ArrowDown' && subBtns.length > 0) {
+      ev.preventDefault();
+      subBtns[(sIdx + 1) % subBtns.length]?.focus();
+    } else if (ev.key === 'ArrowUp' && subBtns.length > 0) {
+      ev.preventDefault();
+      subBtns[(sIdx - 1 + subBtns.length) % subBtns.length]?.focus();
+    } else if (ev.key === 'Home' && subBtns.length > 0) {
+      ev.preventDefault();
+      subBtns[0]?.focus();
+    } else if (ev.key === 'End' && subBtns.length > 0) {
+      ev.preventDefault();
+      subBtns[subBtns.length - 1]?.focus();
+    } else if (ev.key === 'ArrowLeft' || ev.key === 'Escape') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      setOpenSubIdx(null);
+      window.requestAnimationFrame(() => {
+        getMainButtons()[parentIdx]?.focus();
+      });
+    }
+  };
+
+  const effLeft = menuRect ? menuRect.left : left;
+  const effRight = menuRect ? menuRect.right : left + Math.min(228, maxMenuW);
+  const subW = Math.min(220, Math.max(150, vw - 16));
+  const computeSubPos = (subItems: PopupMenuItem[], anchorTop: number) => {
+    let subLeft: number;
+    if (effRight + 2 + subW <= vw - 8) {
+      subLeft = effRight + 2;
+    } else if (effLeft - 2 - subW >= 8) {
+      subLeft = effLeft - 2 - subW;
+    } else {
+      const preferLeft = effLeft >= vw - effRight;
+      subLeft = preferLeft ? 8 : Math.max(8, vw - subW - 8);
+    }
+    subLeft = Math.max(8, Math.min(subLeft, Math.max(8, vw - subW - 8)));
+    const subSeps = subItems.filter((s) => s.sepBefore).length;
+    const subEstH = Math.min(290, vh - 16, subItems.length * 36 + subSeps * 10 + 16);
+    const subTop = Math.max(8, Math.min(anchorTop, Math.max(8, vh - subEstH - 8)));
+    return { left: `${Math.round(subLeft)}px`, top: `${Math.round(subTop)}px`, width: `${Math.round(subW)}px` };
+  };
 
   return (
     <div ref={ref} className="popup-menu" style={{ left: `${left}px`, top: `${top}px` }} role="menu">
-      {items.map((item, idx) => {
-        const subFlipUp = top + idx * 36 + 240 > window.innerHeight;
-        return (
+      {items.map((item, idx) => (
         <div key={idx} className="popup-entry-wrap">
           {item.sepBefore && <div className="popup-sep" role="separator" />}
           <button
@@ -593,10 +787,15 @@ export function ContextPopupMenu({
             aria-haspopup={item.submenu ? 'menu' : undefined}
             aria-expanded={item.submenu ? openSubIdx === idx : undefined}
             className={`popup-item ${item.danger ? 'danger' : ''} ${item.accent ? 'accent' : ''} ${item.submenu ? 'has-sub' : ''}`}
-            onMouseEnter={() => setOpenSubIdx(item.submenu ? idx : null)}
-            onClick={() => {
+            onMouseEnter={(e) => {
+              if (item.submenu) openSub(idx, e.currentTarget as HTMLElement);
+              else setOpenSubIdx(null);
+            }}
+            onKeyDown={(e) => handleMainKeyDown(e, idx, item)}
+            onClick={(e) => {
               if (item.submenu) {
-                setOpenSubIdx((cur) => (cur === idx ? null : idx));
+                if (openSubIdx === idx) setOpenSubIdx(null);
+                else openSub(idx, e.currentTarget as HTMLElement, e.detail === 0);
                 return;
               }
               item.onClick?.();
@@ -604,16 +803,14 @@ export function ContextPopupMenu({
             }}
           >
             <span className="truncate">{item.label}</span>
-            {item.submenu && <span className="popup-arrow">▸</span>}
+            {item.submenu && <span className="popup-arrow" aria-hidden="true">▸</span>}
           </button>
 
           {item.submenu && openSubIdx === idx && (
             <div
+              ref={subMenuRef}
               className="popup-menu popup-submenu scroll-area"
-              style={{
-                ...(openSubRight ? { left: 'calc(100% + 2px)' } : { right: 'calc(100% + 2px)' }),
-                ...(subFlipUp ? { top: 'auto', bottom: '-4px' } : { top: '-4px' })
-              }}
+              style={computeSubPos(item.submenu, subAnchorTop)}
               role="menu"
             >
               {item.submenu.map((sub, sIdx) => (
@@ -623,6 +820,7 @@ export function ContextPopupMenu({
                     type="button"
                     role="menuitem"
                     className={`popup-item ${sub.accent ? 'accent' : ''} ${sub.danger ? 'danger' : ''}`}
+                    onKeyDown={(e) => handleSubKeyDown(e, idx, sIdx)}
                     onClick={() => {
                       sub.onClick?.();
                       onClose();
@@ -635,8 +833,7 @@ export function ContextPopupMenu({
             </div>
           )}
         </div>
-        );
-      })}
+      ))}
     </div>
   );
 }
@@ -814,6 +1011,7 @@ export function OnboardingWizardDialog({
   const [server, setServer] = useState(settings.server);
   const [user, setUser] = useState(settings.user);
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [importNote, setImportNote] = useState('');
   const [errMsg, setErrMsg] = useState('');
   const [saving, setSaving] = useState(false);
@@ -835,6 +1033,7 @@ export function OnboardingWizardDialog({
       setServer(settings.server);
       setUser(settings.user);
       setPassword('');
+      setShowPassword(false);
       setImportNote('');
       setErrMsg('');
     }
@@ -899,6 +1098,7 @@ export function OnboardingWizardDialog({
             <button
               type="button"
               className={`source-card ${sources === 'local' ? 'active' : ''}`}
+              aria-pressed={sources === 'local'}
               onClick={() => setSources('local')}
             >
               <strong>{t(lang, 'source.local')}</strong>
@@ -907,6 +1107,7 @@ export function OnboardingWizardDialog({
             <button
               type="button"
               className={`source-card ${sources === 'both' ? 'active' : ''}`}
+              aria-pressed={sources === 'both'}
               onClick={() => setSources('both')}
             >
               <strong>{t(lang, 'setup.both')}</strong>
@@ -939,6 +1140,7 @@ export function OnboardingWizardDialog({
                   <input
                     type="url"
                     className="field-input"
+                    autoComplete="url"
                     placeholder="https://music.example.com"
                     value={server}
                     onInput={(e) => setServer((e.currentTarget as HTMLInputElement).value)}
@@ -949,24 +1151,38 @@ export function OnboardingWizardDialog({
                   <input
                     type="text"
                     className="field-input"
+                    autoComplete="username"
                     value={user}
                     onInput={(e) => setUser((e.currentTarget as HTMLInputElement).value)}
                   />
                 </label>
                 <label className="field-label">
                   <span>{t(lang, 'setup.password')}</span>
-                  <input
-                    type="password"
-                    className="field-input"
-                    placeholder={settings.configured ? t(lang, 'setup.keep_password') : ''}
-                    value={password}
-                    onInput={(e) => setPassword((e.currentTarget as HTMLInputElement).value)}
-                  />
+                  <div className="password-field-wrap">
+                    <input
+                      type={showPassword ? 'text' : 'password'}
+                      className="field-input"
+                      autoComplete="current-password"
+                      placeholder={settings.configured ? t(lang, 'setup.keep_password') : ''}
+                      value={password}
+                      onInput={(e) => setPassword((e.currentTarget as HTMLInputElement).value)}
+                    />
+                    <button
+                      type="button"
+                      className="password-toggle-btn"
+                      aria-label={showPassword ? t(lang, 'aria.hide_password') : t(lang, 'aria.show_password')}
+                      aria-pressed={showPassword}
+                      onClick={() => setShowPassword((v) => !v)}
+                    >
+                      <Icon name={showPassword ? 'eyeOff' : 'eye'} size={16} />
+                    </button>
+                  </div>
                 </label>
                 <div className="conn-row">
                   <button
                     type="button"
                     className="action-outline-btn"
+                    disabled={navConnection.status === 'testing'}
                     onClick={() => void rpc('settings.testServer', { server, user, password })}
                   >
                     {t(lang, 'setup.test')}
@@ -997,6 +1213,7 @@ export function OnboardingWizardDialog({
                   key={m}
                   type="button"
                   className={`seg-btn ${themeMode === m ? 'active' : ''}`}
+                  aria-pressed={themeMode === m}
                   onClick={() => setThemeMode(m)}
                 >
                   {m === 0 ? t(lang, 'setup.system') : m === 1 ? t(lang, 'setup.dark') : t(lang, 'setup.light')}
@@ -1009,6 +1226,7 @@ export function OnboardingWizardDialog({
                   key={l}
                   type="button"
                   className={`seg-btn ${languageMode === l ? 'active' : ''}`}
+                  aria-pressed={languageMode === l}
                   onClick={() => setLanguageMode(l)}
                 >
                   {l === 'auto' ? t(lang, 'setup.lang_auto') : l === 'en' ? t(lang, 'setup.lang_en') : t(lang, 'setup.lang_zh')}

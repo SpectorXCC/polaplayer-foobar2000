@@ -1,6 +1,7 @@
 import { JSX } from 'preact';
 import { useEffect, useRef } from 'preact/hooks';
 import { TrackInfo } from '../types';
+import { getDefaultCoverUrl } from './defaultCover';
 
 export type VizStyle = 'bars' | 'radial';
 
@@ -9,6 +10,7 @@ export interface VisualizerCanvasProps {
   bass: number;
   style: VizStyle;
   track: TrackInfo;
+  coverUrl?: string;
   onToggleStyle: () => void;
 }
 
@@ -29,6 +31,7 @@ export function VisualizerCanvas({
   bass,
   style,
   track,
+  coverUrl,
   onToggleStyle
 }: VisualizerCanvasProps): JSX.Element {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -42,21 +45,32 @@ export function VisualizerCanvas({
   styleRef.current = style;
 
   useEffect(() => {
-    const url = track.coverUrl || '';
-    if (!url) {
-      imgRef.current = null;
-      return;
-    }
+    const fallbackUrl = getDefaultCoverUrl();
+    const url = coverUrl || track.coverUrl || fallbackUrl;
     if (imgRef.current?.url === url) return;
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    const entry = { url, img, ready: false };
-    img.onload = () => {
-      entry.ready = true;
+    let cancelled = false;
+    const load = (src: string, allowFallback: boolean) => {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      const entry = { url: src, img, ready: false };
+      img.onload = () => {
+        if (cancelled) return;
+        entry.ready = true;
+      };
+      img.onerror = () => {
+        if (cancelled) return;
+        if (allowFallback && src !== fallbackUrl) {
+          load(fallbackUrl, false);
+        }
+      };
+      img.src = src;
+      imgRef.current = entry;
     };
-    img.src = url;
-    imgRef.current = entry;
-  }, [track.coverUrl]);
+    load(url, true);
+    return () => {
+      cancelled = true;
+    };
+  }, [coverUrl, track.coverUrl]);
 
   useEffect(() => {
     const canvas = canvasRef.current;

@@ -1,5 +1,5 @@
 import { JSX } from 'preact';
-import { useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { PlaylistsState, PlaylistSummary, SettingsState } from '../types';
 import { rpc, sendDroppedFiles } from '../bridge/rpc';
 import { fmtNum, t, LangCode } from '../i18n/strings';
@@ -43,9 +43,19 @@ export function Sidebar({
   onOpenCreatePlaylist,
   onOpenPlaylistMenu
 }: SidebarProps): JSX.Element {
+  const asideRef = useRef<HTMLElement>(null);
   const isNavidrome = settings.activeSource === 'navidrome';
   const hasAllSongs = settings.caps ? settings.caps.allSongs : !isNavidrome;
   const [dropTarget, setDropTarget] = useState<string | null>(null);
+  const isHiddenDrawer = isDrawer && !drawerOpen;
+
+  useEffect(() => {
+    const el = asideRef.current;
+    if (!el) return;
+    el.inert = isHiddenDrawer;
+    if (isHiddenDrawer) el.setAttribute('inert', '');
+    else el.removeAttribute('inert');
+  }, [isHiddenDrawer]);
 
   const selectRoute = (next: MainRoute) => {
     onNavigate(next);
@@ -59,9 +69,11 @@ export function Sidebar({
 
   const inner = (
     <aside
+      ref={asideRef}
       id="nav-drawer"
       className={`sidebar ${isDrawer ? 'is-drawer' : ''} ${isDrawer && drawerOpen ? 'open' : ''}`}
-      aria-label="Primary navigation"
+      aria-label={t(lang, 'aria.primary_nav')}
+      aria-hidden={isHiddenDrawer ? 'true' : undefined}
     >
       <section className="card nav-top">
         {settings.sources === 'both' && (

@@ -45,7 +45,7 @@ export function TrackTable({
   onOpenArtist
 }: TrackTableProps): JSX.Element {
   const hostRef = useRef<HTMLDivElement>(null);
-  const useVirtual = rows.length > 140;
+  const useVirtual = rows.length > 80;
   const [sliceRange, setSliceRange] = useState<[number, number]>([0, Math.min(rows.length, 60)]);
 
   useEffect(() => {
@@ -60,7 +60,9 @@ export function TrackTable({
       return;
     }
 
+    let rafId = 0;
     const updateRange = () => {
+      rafId = 0;
       const host = hostRef.current;
       if (!host) return;
       const scRect = scroller.getBoundingClientRect();
@@ -72,12 +74,18 @@ export function TrackTable({
       setSliceRange((prev) => (prev[0] === start && prev[1] === end ? prev : [start, end]));
     };
 
+    const scheduleRange = () => {
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(updateRange);
+    };
+
     updateRange();
-    scroller.addEventListener('scroll', updateRange, { passive: true });
-    window.addEventListener('resize', updateRange);
+    scroller.addEventListener('scroll', scheduleRange, { passive: true });
+    window.addEventListener('resize', scheduleRange);
     return () => {
-      scroller.removeEventListener('scroll', updateRange);
-      window.removeEventListener('resize', updateRange);
+      if (rafId) window.cancelAnimationFrame(rafId);
+      scroller.removeEventListener('scroll', scheduleRange);
+      window.removeEventListener('resize', scheduleRange);
     };
   }, [useVirtual, rows.length, scrollContainerRef]);
 
@@ -101,7 +109,7 @@ export function TrackTable({
             </span>
           )}
           {showPlayCount && <span className="trk-col-plays">{t(lang, 'col.plays')}</span>}
-          <span className="trk-col-dur" aria-label="Duration">
+          <span className="trk-col-dur" aria-label={t(lang, 'aria.duration')}>
             <Icon name="clock" size={14} />
           </span>
         </div>

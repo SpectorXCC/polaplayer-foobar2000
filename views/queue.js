@@ -100,9 +100,10 @@ function drawQueue(gr){
   if(!qOn){ drawQueueLyrics(gr, r, x); return; }
 
   var shortQ = r.h < 340;
+  var hasActiveNP = !!(NP && (fb.IsPlaying || fb.IsPaused));
   var qy = r.y + (shortQ ? 52 : 70);
   if(!shortQ){ tL(gr, T('queue.now_playing'), FONT.sect, COL.text, x, qy, r.w - 36, 24); qy += 36; }
-  qEntry(gr, r, x, qy, shortQ ? 40 : 48, shortQ ? 3 : 6, NP, 'np', undefined, npTitleStr || T('queue.nothing_playing'), npArtistStr, (fb.IsPlaying || fb.IsPaused) ? COL.green : COL.text);
+  qEntry(gr, r, x, qy, shortQ ? 40 : 48, shortQ ? 3 : 6, hasActiveNP ? NP : null, 'np', undefined, hasActiveNP ? (npTitleStr || T('meta.unknown')) : T('queue.nothing_playing'), hasActiveNP ? npArtistStr : '', hasActiveNP ? COL.green : COL.text);
   qy += shortQ ? 52 : 70;
 
   var rh = 56, bottom = r.y + r.h - 8, shown = 0, qi;
@@ -119,10 +120,10 @@ function drawQueue(gr){
     }
     qy += 10;
   }
-  if(pbRepeat === 2){
-    if(NP && qy + rh + 30 < bottom){
+  if(pbRepeat === 2 && hasActiveNP){
+    if(qy + rh + 30 < bottom){
       tL(gr, T('queue.repeating_song'), FONT.sect, COL.text, x, qy, r.w - 36, 24); qy += 36;
-      qEntry(gr, r, x, qy, 44, 5, NP, 'np', undefined, npTitleStr, npArtistStr, COL.green);
+      qEntry(gr, r, x, qy, 44, 5, NP, 'np', undefined, npTitleStr || T('meta.unknown'), npArtistStr, COL.green);
     }
     return;
   }

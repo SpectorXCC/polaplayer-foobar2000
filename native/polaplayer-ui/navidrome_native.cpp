@@ -163,13 +163,13 @@ private:
 };
 
 std::string requestBody(Config const& config, std::wstring_view method, Params const& params,
-    std::stop_token stop, size_t byteLimit) {
+    std::stop_token stop, size_t byteLimit, int receiveTimeoutMs = 8000) {
     auto address = endpoint(config.server);
     if (!address) throw Failure{L"Add a Navidrome server in Settings first."};
     const auto path = address->path + L"/rest/" + std::wstring(method) + L".view" + query(config, params);
     HttpHandle session(WinHttpOpen(L"PolaPlayer/1.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
         WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
-    if (!session || !WinHttpSetTimeouts(session, 2500, 3500, 4500, 8000))
+    if (!session || !WinHttpSetTimeouts(session, 2500, 3500, 4500, receiveTimeoutMs))
         throw Failure{L"The Navidrome connection could not start."};
     HttpHandle connect(WinHttpConnect(session, address->host.c_str(), address->port, 0));
     if (!connect) throw Failure{L"Could not connect to the Navidrome server."};
@@ -206,8 +206,8 @@ std::string requestBody(Config const& config, std::wstring_view method, Params c
     return body;
 }
 
-JsonObject api(Config const& config, std::wstring_view method, Params const& params, std::stop_token stop) {
-    const auto body = requestBody(config, method, params, stop, maxResponseSize);
+JsonObject api(Config const& config, std::wstring_view method, Params const& params, std::stop_token stop, int receiveTimeoutMs = 8000) {
+    const auto body = requestBody(config, method, params, stop, maxResponseSize, receiveTimeoutMs);
     JsonObject response;
     auto json = std::string_view(body);
     if (json.starts_with("\xEF\xBB\xBF")) json.remove_prefix(3);
@@ -533,15 +533,19 @@ Result perform(Work const& work, Config const& config, std::stop_token stop) {
                 };
                 return yrVal(a.year) > yrVal(b.year);
             });
-            if (!meta.name.empty()) {
+            result.artistMeta = std::move(meta);
+            break;
+        }
+        case Action::ArtistTopSongs: {
+            result.tag = work.id;
+            if (!work.query.empty()) {
                 try {
-                    const auto topResp = request(L"getTopSongs", {{L"artist", meta.name}, {L"count", L"10"}});
+                    const auto topResp = api(config, L"getTopSongs", {{L"artist", work.query}, {L"count", L"10"}}, stop, 3000);
                     result.songs = readSongs(topResp.GetNamedObject(L"topSongs", nullptr), L"song");
                 } catch (...) {
-                    // Server may not support getTopSongs; still return artist metadata + albums cleanly
+                    // Server or upstream Last.fm may be slow/unavailable; keep artist page responsive.
                 }
             }
-            result.artistMeta = std::move(meta);
             break;
         }
         case Action::Starred: {
@@ -936,7 +940,8 @@ struct Client::State {
         std::lock_guard lock(mutex);
         if (waiting.size() + finished.size() >= 64) return 0;
         if (work.action == Action::Search || work.action == Action::SearchAll ||
-            work.action == Action::Lyrics || work.action == Action::Playlist) {
+            work.action == Action::Lyrics || work.action == Action::Playlist ||
+            work.action == Action::ArtistDetail || work.action == Action::ArtistTopSongs) {
             std::erase_if(waiting, [&](auto const& pending) { return pending.action == work.action; });
         }
         work.requestId = nextId++;

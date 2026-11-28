@@ -32,11 +32,26 @@ export function RightPane({
   drawerOpen,
   onCloseDrawer
 }: RightPaneProps): JSX.Element {
+  const asideRef = useRef<HTMLElement>(null);
   const [activeLineIdx, setActiveLineIdx] = useState(-1);
   const lyricsScrollRef = useRef<HTMLDivElement>(null);
   const activeLineRef = useRef<HTMLButtonElement>(null);
   const userScrollingUntilRef = useRef(0);
+  const programmaticScrollUntilRef = useRef(0);
   const lastTrackedIdxRef = useRef(-1);
+  const isHiddenDrawer = isDrawer && !drawerOpen;
+
+  const pauseLyricsAutoScroll = () => {
+    userScrollingUntilRef.current = performance.now() + 3500;
+  };
+
+  useEffect(() => {
+    const el = asideRef.current;
+    if (!el) return;
+    el.inert = isHiddenDrawer;
+    if (isHiddenDrawer) el.setAttribute('inert', '');
+    else el.removeAttribute('inert');
+  }, [isHiddenDrawer]);
 
   const syncedLines = useMemo(() => {
     if (!lyrics.model?.synced || !Array.isArray(lyrics.model.lines)) return [];
@@ -46,7 +61,10 @@ export function RightPane({
   useEffect(() => {
     lastTrackedIdxRef.current = -1;
     setActiveLineIdx(-1);
-    if (lyricsScrollRef.current) lyricsScrollRef.current.scrollTop = 0;
+    if (lyricsScrollRef.current) {
+      programmaticScrollUntilRef.current = performance.now() + 150;
+      lyricsScrollRef.current.scrollTop = 0;
+    }
   }, [lyrics.key, syncedLines.length]);
 
   useEffect(() => {
@@ -108,7 +126,11 @@ export function RightPane({
     const el = activeLineRef.current;
     if (!host || !el) return;
     const targetTop = el.offsetTop - host.clientHeight * 0.36 + el.clientHeight * 0.5;
-    host.scrollTo({ top: Math.max(0, targetTop), behavior: 'smooth' });
+    const prefersReduced =
+      typeof window !== 'undefined' &&
+      Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+    programmaticScrollUntilRef.current = performance.now() + (prefersReduced ? 120 : 650);
+    host.scrollTo({ top: Math.max(0, targetTop), behavior: prefersReduced ? 'auto' : 'smooth' });
   }, [activeLineIdx, rightTab]);
 
   const switchTab = (tab: 'queue' | 'lyrics') => {
@@ -129,17 +151,20 @@ export function RightPane({
   };
 
   const hasTrack = track.key > 0 && Boolean(track.title);
+  const showRepeatingTrack = hasTrack && queue.repeatingTrack;
   const heading =
     lyrics.heading || (track.source === 'navidrome' ? t(lang, 'lyrics.heading_nv') : t(lang, 'lyrics.heading'));
 
   const pane = (
     <aside
+      ref={asideRef}
       id="right-drawer"
       className={`card right-pane ${isDrawer ? 'is-drawer' : ''} ${isDrawer && drawerOpen ? 'open' : ''}`}
-      aria-label="Queue and Lyrics"
+      aria-label={t(lang, 'aria.queue_and_lyrics')}
+      aria-hidden={isHiddenDrawer ? 'true' : undefined}
     >
       <div className="rp-header">
-        <div className="rp-tabs" role="tablist" aria-label="Right panel tabs">
+        <div className="rp-tabs" role="tablist" aria-label={t(lang, 'aria.right_panel_tabs')}>
           <button
             type="button"
             id="rp-tab-queue"
@@ -228,14 +253,14 @@ export function RightPane({
         )}
 
         <div className="q-section-label">
-          {queue.repeatingTrack
+          {showRepeatingTrack
             ? t(lang, 'queue.repeating_song')
             : queue.sourceName
               ? t(lang, 'queue.next_from', queue.sourceName)
               : t(lang, 'queue.next_up')}
         </div>
 
-        {queue.repeatingTrack ? null : queue.next.length === 0 ? (
+        {showRepeatingTrack ? null : queue.next.length === 0 ? (
           <div className="q-empty-box">{t(lang, 'queue.end_of_playlist')}</div>
         ) : (
           queue.next.map((row) => (
@@ -292,8 +317,13 @@ export function RightPane({
         <div
           ref={lyricsScrollRef}
           className="lyr-scroll scroll-area"
-          onWheel={() => {
-            userScrollingUntilRef.current = performance.now() + 3500;
+          onWheel={pauseLyricsAutoScroll}
+          onPointerDown={pauseLyricsAutoScroll}
+          onTouchStart={pauseLyricsAutoScroll}
+          onScroll={() => {
+            if (performance.now() >= programmaticScrollUntilRef.current) {
+              pauseLyricsAutoScroll();
+            }
           }}
         >
           {!hasTrack ? (

@@ -53,7 +53,7 @@ function webPreviewQueue(){
   manual.forEach(function(item,i){ add(item.Handle,'manual',-1,i); });
   var loc=playingLoc(), pl=loc&&loc.IsValid?loc.PlaylistIndex:plman.ActivePlaylist;
   var start=loc&&loc.IsValid?loc.PlaylistItemIndex+1:0;
-  if(pbRepeat===2 && NP) add(NP,'repeat',-1,0);
+  if(pbRepeat===2 && NP && (fb.IsPlaying || fb.IsPaused)) add(NP,'repeat',-1,0);
   else if(pl>=0 && pl<plman.PlaylistCount){
     var list=getItems(pl);
     for(var i=start;i<Math.min(list.Count,start+100);i++) add(list[i],'next',pl,i);

@@ -1476,6 +1476,16 @@ function run() {
     assert.ok(lyrTabLbl && lyrTabLbl.col === ctx.COL.text, 'Hovering inactive Lyrics tab brightens text to COL.text');
     assert.ok(grTabHot.fillRoundRectCalls.some(c => c.x === lyrTabHb.x0 && c.col === ctx.COL.rowHover), 'Hovering inactive Lyrics tab draws COL.rowHover pill');
 
+    // Empty queue with Repeat-Track enabled must not display both "Nothing playing" and "Repeating this song"
+    const prevPlaying = state.isPlaying, prevPaused = state.isPaused, prevRepeat = ctx.pbRepeat, prevNP = ctx.NP;
+    state.isPlaying = false; state.isPaused = false; ctx.pbRepeat = 2;
+    ctx.NP = makeHandle('file://stale.flac', { title: 'Stale', artist: 'Artist' });
+    const grIdleRepeat = makeGraphics();
+    ctx.drawQueue(grIdleRepeat);
+    assert.ok(grIdleRepeat.gdiDrawTextCalls.some(c => c.str === ctx.T('queue.nothing_playing')), 'Idle queue shows Nothing playing');
+    assert.ok(!grIdleRepeat.gdiDrawTextCalls.some(c => c.str === ctx.T('queue.repeating_song')), 'Idle queue must not show Repeating this song');
+    state.isPlaying = prevPlaying; state.isPaused = prevPaused; ctx.pbRepeat = prevRepeat; ctx.NP = prevNP;
+
     ctx.rightTab = 'lyrics';
     ctx.NP = makeHandle('navidrome://track/tr-focus?coverArt=al-9', { title: 'Focus Track', artist: 'Focus Artist', album: 'Focus Album' });
     ctx.npTitleStr = 'Focus Track';

@@ -80,8 +80,18 @@ export function PlayerBar({
         setVolPopupOpen(false);
       }
     };
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        ev.stopPropagation();
+        setVolPopupOpen(false);
+      }
+    };
     document.addEventListener('pointerdown', onDocDown);
-    return () => document.removeEventListener('pointerdown', onDocDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', onDocDown);
+      document.removeEventListener('keydown', onKey);
+    };
   }, [volPopupOpen]);
 
   const currentSec = dragSeekSec !== null ? dragSeekSec : Math.min(duration || liveSec, liveSec);
@@ -110,7 +120,7 @@ export function PlayerBar({
         <button
           type="button"
           className="pb-cover-btn"
-          aria-label="Open full-screen now playing"
+          aria-label={t(lang, 'aria.open_fullscreen')}
           onClick={onEnterFullscreen}
         >
           <Cover url={track.coverUrl} seed={track.title || 'pola'} size={shortWindow ? 44 : 56} radius={6} contain />
@@ -129,7 +139,7 @@ export function PlayerBar({
           <button
             type="button"
             className={`pb-ctl pb-heart ${track.loved ? 'loved' : ''}`}
-            aria-label={track.loved ? 'Unlike song' : 'Like song'}
+            aria-label={track.loved ? t(lang, 'menu.trk_unstar') : t(lang, 'menu.trk_star')}
             aria-pressed={track.loved}
             onClick={onToggleLovedCurrent}
           >
@@ -153,7 +163,7 @@ export function PlayerBar({
           <button
             type="button"
             className="pb-ctl"
-            aria-label="Previous track"
+            aria-label={t(lang, 'aria.prev_track')}
             onClick={() => void rpc('playback.ctrl', { act: 'prev' })}
           >
             <Icon name="prev" size={18} />
@@ -162,7 +172,7 @@ export function PlayerBar({
           <button
             type="button"
             className={`pb-play ${shortWindow ? 'small' : ''}`}
-            aria-label={isPlayingActive ? 'Pause' : 'Play'}
+            aria-label={isPlayingActive ? t(lang, 'btn.pause') : t(lang, 'btn.play')}
             onClick={() => void rpc('playback.ctrl', { act: 'play' })}
           >
             <Icon name={isPlayingActive ? 'pause' : 'play'} size={shortWindow ? 17 : 20} />
@@ -171,7 +181,7 @@ export function PlayerBar({
           <button
             type="button"
             className="pb-ctl"
-            aria-label="Next track"
+            aria-label={t(lang, 'aria.next_track')}
             onClick={() => void rpc('playback.ctrl', { act: 'next' })}
           >
             <Icon name="next" size={18} />
@@ -180,7 +190,7 @@ export function PlayerBar({
           <button
             type="button"
             className={`pb-ctl ${playback.repeat > 0 ? 'is-on' : ''}`}
-            aria-label="Repeat mode"
+            aria-label={t(lang, 'aria.repeat_mode')}
             aria-pressed={playback.repeat > 0}
             onClick={() => void rpc('playback.ctrl', { act: 'repeat' })}
           >
@@ -193,7 +203,7 @@ export function PlayerBar({
           <input
             type="range"
             className="pola-range"
-            aria-label="Playback seek"
+            aria-label={t(lang, 'aria.seek')}
             min={0}
             max={maxSeek}
             step={0.1}
@@ -248,7 +258,7 @@ export function PlayerBar({
               <button
                 type="button"
                 className="pb-ctl"
-                aria-label="Volume"
+                aria-label={t(lang, 'aria.volume')}
                 aria-expanded={volPopupOpen}
                 onClick={() => setVolPopupOpen((o) => !o)}
               >
@@ -256,13 +266,13 @@ export function PlayerBar({
               </button>
               {volPopupOpen && (
                 <div className="vol-popover card">
-                  <button type="button" className="pb-ctl" aria-label="Mute toggle" onClick={toggleMute}>
+                  <button type="button" className="pb-ctl" aria-label={t(lang, 'aria.mute_toggle')} onClick={toggleMute}>
                     <Icon name={volPct === 0 ? 'volumeMute' : 'volume'} size={16} />
                   </button>
                   <input
                     type="range"
                     className="pola-range vol-range"
-                    aria-label="Volume slider"
+                    aria-label={t(lang, 'aria.volume_slider')}
                     min={0}
                     max={100}
                     step={1}
@@ -282,13 +292,13 @@ export function PlayerBar({
             </>
           ) : (
             <div className="pb-vol-inline">
-              <button type="button" className="pb-ctl" aria-label="Mute toggle" onClick={toggleMute}>
+              <button type="button" className="pb-ctl" aria-label={t(lang, 'aria.mute_toggle')} onClick={toggleMute}>
                 <Icon name={volPct === 0 ? 'volumeMute' : 'volume'} size={18} />
               </button>
               <input
                 type="range"
                 className="pola-range vol-range"
-                aria-label="Volume"
+                aria-label={t(lang, 'aria.volume')}
                 min={0}
                 max={100}
                 step={1}
@@ -310,8 +320,8 @@ export function PlayerBar({
         <button
           type="button"
           className="pb-ctl"
-          aria-label="Fullscreen"
-          title="Fullscreen"
+          aria-label={t(lang, 'aria.fullscreen')}
+          title={t(lang, 'aria.fullscreen')}
           onClick={onEnterFullscreen}
         >
           <Icon name="expand" size={17} />

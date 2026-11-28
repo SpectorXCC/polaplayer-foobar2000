@@ -24,13 +24,14 @@
 #include "frameless_chrome.hpp"
 #include "drop_target.hpp"
 #include "fft_stream.hpp"
+#include "taskbar_preview.hpp"
 
 DECLARE_COMPONENT_VERSION("PolaPlayer Native UI", "1.0.0", "Spotify-style WebView2 interface backed by foobar2000 SDK services.");
 VALIDATE_COMPONENT_FILENAME("foo_ui_polaplayer.dll");
 
 namespace {
 using namespace winrt;
-using namespace Windows::Data::Json;
+using namespace winrt::Windows::Data::Json;
 namespace fs = std::filesystem;
 namespace nv = pola::nav;
 
@@ -426,6 +427,7 @@ public:
             nullptr, nullptr, moduleHandle(), this);
         if (!wnd_) throw std::runtime_error("Cannot create PolaPlayer window");
 
+        taskbar_.attach(wnd_, moduleHandle());
         applyThemeToWindow(false);
         WINDOWPLACEMENT stored = placementSetting.get();
         const bool valid = stored.length == sizeof(stored) &&
@@ -453,6 +455,7 @@ public:
         if (fullscreen_ && restorePlacement_.length == sizeof(restorePlacement_)) placementSetting.set(restorePlacement_);
         else if (GetWindowPlacement(wnd_, &placement)) placementSetting.set(placement);
         KillTimer(wnd_, 1);
+        taskbar_.detach();
         listWatch_.reset();
         playbackWatch_.reset();
         libraryWatch_.reset();
@@ -515,6 +518,7 @@ private:
     metadb_handle_ptr current_;
     titleformat_object::ptr title_, artist_, album_, albKeyTf_;
     pola::LocalMedia media_;
+    pola::TaskbarPreview taskbar_;
     pola::ArtServer artServer_;
     pola::index::LocalLibraryIndex localIndex_;
     std::optional<pola::Lyrics> localLyrics_;
@@ -622,7 +626,7 @@ private:
     void applyThemeToWindow(bool notifyWeb) {
         const bool light = lightTheme();
         lastLight_ = light;
-        const COLORREF canvas = fullscreen_ ? RGB(18, 18, 18) : (light ? RGB(232, 232, 236) : RGB(0, 0, 0));
+        const COLORREF canvas = pola::chrome::canvasColor(light, fullscreen_);
         if (!canvasBrush_ || canvasColor_ != canvas) {
             if (canvasBrush_) DeleteObject(canvasBrush_);
             canvasBrush_ = CreateSolidBrush(canvas);
@@ -636,6 +640,17 @@ private:
 
     LRESULT windowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         LRESULT result = 0;
+        if (taskbar_.handle(msg, wp, result, [this](pola::TaskbarCommand command) {
+            try {
+                switch (command) {
+                case pola::TaskbarCommand::Previous: controlPlayback(L"prev"); break;
+                case pola::TaskbarCommand::PlayPause: controlPlayback(L"play"); break;
+                case pola::TaskbarCommand::Next: controlPlayback(L"next"); break;
+                }
+            } catch (std::exception const& e) {
+                console::info(e.what());
+            }
+        })) return result;
         if (hook_ && hook_(hwnd, msg, wp, lp, &result)) return result;
         switch (msg) {
         case WM_NCCALCSIZE:
@@ -646,7 +661,13 @@ private:
             break;
         }
         case WM_NCACTIVATE:
-            if (!IsIconic(hwnd)) return TRUE;
+            if (!IsIconic(hwnd)) {
+                pola::chrome::applyDwmBorder(hwnd, lastLight_, fullscreen_, wp != FALSE);
+                return TRUE;
+            }
+            break;
+        case WM_DWMCOLORIZATIONCOLORCHANGED:
+            pola::chrome::applyDwmBorder(hwnd, lastLight_, fullscreen_, GetForegroundWindow() == hwnd);
             break;
         case WM_NCPAINT:
             if (!IsIconic(hwnd)) return 0;
@@ -670,14 +691,23 @@ private:
             break;
         case WM_SIZE: {
             pola::chrome::syncWebViewInsets(hwnd, fullscreen_);
-            WvSyncBounds(hwnd);
             const bool zoomed = IsZoomed(hwnd) != FALSE;
             if (zoomed != lastZoomed_) {
                 lastZoomed_ = zoomed;
+                pola::chrome::applyDwmBorder(hwnd, lastLight_, fullscreen_, GetForegroundWindow() == hwnd);
                 if (ready_) sendWindowState();
             }
             break;
         }
+        case WM_DPICHANGED:
+            if (!fullscreen_ && !IsIconic(hwnd)) {
+                const auto& rect = *reinterpret_cast<const RECT*>(lp);
+                SetWindowPos(hwnd, nullptr, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top,
+                    SWP_NOZORDER | SWP_NOACTIVATE);
+                pola::chrome::syncWebViewInsets(hwnd, fullscreen_);
+                return 0;
+            }
+            break;
         case WM_GETMINMAXINFO: {
             const int dpi = pola::chrome::windowDpi(hwnd);
             auto* mmi = reinterpret_cast<MINMAXINFO*>(lp);
@@ -704,11 +734,13 @@ private:
         case WM_PAINT: {
             PAINTSTRUCT ps{};
             auto dc = BeginPaint(hwnd, &ps);
-            RECT r{}; GetClientRect(hwnd, &r); InflateRect(&r, -24, 0);
-            SetBkMode(dc, TRANSPARENT);
-            SetTextColor(dc, lastLight_ ? RGB(60, 60, 66) : RGB(190, 190, 196));
-            DrawTextW(dc, failed_ ? L"WebView2 could not start. Use Preferences to switch interfaces." :
-                L"Loading PolaPlayer...", -1, &r, DT_SINGLELINE | DT_CENTER | DT_VCENTER);
+            if (!ready_) {
+                RECT r{}; GetClientRect(hwnd, &r); InflateRect(&r, -24, 0);
+                SetBkMode(dc, TRANSPARENT);
+                SetTextColor(dc, lastLight_ ? RGB(60, 60, 66) : RGB(190, 190, 196));
+                DrawTextW(dc, failed_ ? L"WebView2 could not start. Use Preferences to switch interfaces." :
+                    L"Loading PolaPlayer...", -1, &r, DT_SINGLELINE | DT_CENTER | DT_VCENTER);
+            }
             EndPaint(hwnd, &ps);
             return 0;
         }
@@ -733,6 +765,7 @@ private:
         const auto hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
         if (FAILED(hr)) throw std::runtime_error("COM apartment is unavailable");
         ownsCom_ = true;
+        syncTaskbarPlayback();
 
         auto tf = titleformat_compiler::get();
         tf->compile_safe(title_, "%title%");
@@ -1288,7 +1321,26 @@ private:
 
     void sendPlayback(bool seek) {
         updateTrack();
+        syncTaskbarPlayback();
         postEvent(L"playback", buildPlayback(seek));
+    }
+
+    void syncTaskbarPlayback() {
+        const auto ctl = play_control::get();
+        taskbar_.setPlayback(ctl->is_playing(), ctl->is_paused(), language() == L"zh-CN");
+    }
+
+    void controlPlayback(std::wstring_view action) {
+        auto ctl = play_control::get();
+        if (action == L"play") ctl->play_or_pause();
+        else if (action == L"prev") {
+            if ((ctl->is_playing() || ctl->is_paused()) && ctl->playback_get_position() > 1.0)
+                ctl->playback_seek(0.0);
+            else
+                ctl->previous();
+        } else if (action == L"next") ctl->next();
+        else if (action == L"shuffle" || action == L"repeat") changeOrder(action);
+        refreshPlayback_ = true;
     }
 
     void updateTrack() {
@@ -1308,6 +1360,7 @@ private:
             const auto name = displayMetadata(current_, title_);
             const auto caption = name.empty() ? std::wstring(L"PolaPlayer") : (std::wstring(name) + L" \u2014 PolaPlayer");
             SetWindowTextW(wnd_, caption.c_str());
+            taskbar_.setCover({});
         }
         if (ready_ && sentTrackKey_ != trackKey_) {
             sentTrackKey_ = trackKey_;
@@ -1320,7 +1373,8 @@ private:
             postEvent(L"lyrics", buildLyrics());
         }
         if (update.cover) {
-            localCoverUrl_ = std::move(*update.cover);
+            localCoverUrl_ = std::move(update.cover->url);
+            taskbar_.setCover(update.cover->file);
             postEvent(L"track", buildTrack());
         }
     }
@@ -1459,7 +1513,9 @@ private:
             }
         }
         const std::string_view order = pm->playback_order_get_name(pm->playback_order_get_active());
-        queueRepeatingTrack_ = (order == "Repeat (track)");
+        auto ctl = play_control::get();
+        const bool hasNowPlaying = current_.is_valid() && (ctl->is_playing() || ctl->is_paused());
+        queueRepeatingTrack_ = hasNowPlaying && (order == "Repeat (track)");
         size_t pl = pm->get_active_playlist(), index = 0, playing = 0, position = 0;
         if (pm->get_playing_item_location(&playing, &position)) {
             pl = playing;
@@ -2466,6 +2522,7 @@ private:
         if (reload) {
             if (currentStream()) {
                 localCoverUrl_.clear();
+                taskbar_.setCover({});
                 media_.request(trackKey_, {});
                 requestRemoteMedia();
             }
@@ -2553,6 +2610,7 @@ private:
         clearRemoteCaches();
         if (currentStream()) {
             localCoverUrl_.clear();
+            taskbar_.setCover({});
             media_.request(trackKey_, {});
             requestRemoteMedia();
         }
@@ -2785,24 +2843,56 @@ private:
                 }
             } else if (reply->action == nv::Action::ArtistDetail) {
                 const auto prpc = takePendingRpc(id);
+                std::wstring fetchedArtistId, fetchedArtistName;
                 if (reply->ok && reply->artistMeta) {
-                    for (auto const& s : reply->songs) rememberSong(s);
-                    RemoteArtistCache cache{*reply->artistMeta, std::move(reply->albums), std::move(reply->songs)};
-                    const auto key = cache.meta.id;
-                    remoteArtistDetails_[key] = std::move(cache);
+                    fetchedArtistId = reply->artistMeta->id;
+                    fetchedArtistName = reply->artistMeta->name;
+                    std::vector<nv::Song> prevTop;
+                    if (const auto ex = remoteArtistDetails_.find(fetchedArtistId); ex != remoteArtistDetails_.end()) {
+                        prevTop = std::move(ex->second.topSongs);
+                    }
+                    RemoteArtistCache cache{*reply->artistMeta, std::move(reply->albums), std::move(prevTop)};
+                    remoteArtistDetails_[fetchedArtistId] = std::move(cache);
                 }
                 if (prpc) {
                     if (prpc->kind == L"play_artist") {
                         bool started = false;
-                        if (const auto it = remoteArtistDetails_.find(prpc->arg1); it != remoteArtistDetails_.end() && !it->second.topSongs.empty()) {
-                            const size_t idx = prpc->offset < it->second.topSongs.size() ? prpc->offset : 0;
-                            started = playRemoteList(it->second.topSongs, idx, to_string(it->second.meta.name), false);
+                        if (const auto it = remoteArtistDetails_.find(prpc->arg1); it != remoteArtistDetails_.end()) {
+                            if (!it->second.topSongs.empty()) {
+                                const size_t idx = prpc->offset < it->second.topSongs.size() ? prpc->offset : 0;
+                                started = playRemoteList(it->second.topSongs, idx, to_string(it->second.meta.name), false);
+                            } else if (!it->second.albums.empty()) {
+                                const auto firstAlbId = it->second.albums.front().id;
+                                if (const auto ait = remoteAlbumDetails_.find(firstAlbId); ait != remoteAlbumDetails_.end() && !ait->second.songs.empty()) {
+                                    started = playRemoteList(ait->second.songs, 0, to_string(ait->second.meta.name), false);
+                                } else if (!firstAlbId.empty() && configured(navClient().configuration())) {
+                                    const uint64_t areq = navClient().request(nv::Action::AlbumDetail, firstAlbId);
+                                    if (areq) {
+                                        pendingRemoteRpcs_.push_back({areq, prpc->rpcId, L"play_album", firstAlbId, 0, 0, false});
+                                        return;
+                                    }
+                                }
+                            }
                         }
                         JsonObject r;
                         put(r, L"started", started);
                         postRpcSuccess(prpc->rpcId, r);
                     } else {
                         postRpcSuccess(prpc->rpcId, navArtistDetailJson(prpc->arg1));
+                    }
+                }
+                if (!fetchedArtistId.empty() && !fetchedArtistName.empty()) {
+                    const auto it = remoteArtistDetails_.find(fetchedArtistId);
+                    if (it != remoteArtistDetails_.end() && it->second.topSongs.empty()) {
+                        navClient().request(nv::Action::ArtistTopSongs, fetchedArtistId, fetchedArtistName);
+                    }
+                }
+            } else if (reply->action == nv::Action::ArtistTopSongs) {
+                if (reply->ok && !reply->tag.empty() && !reply->songs.empty()) {
+                    for (auto const& s : reply->songs) rememberSong(s);
+                    if (const auto it = remoteArtistDetails_.find(reply->tag); it != remoteArtistDetails_.end()) {
+                        it->second.topSongs = std::move(reply->songs);
+                        sendBrowseUpdated(L"artist");
                     }
                 }
             } else if (reply->action == nv::Action::RandomSongs) {
@@ -2954,11 +3044,10 @@ private:
         mm->generate_menu_win32(hMenu, 1, 1000, mainmenu_manager::flag_show_shortcuts);
 
         const int dpi = pola::chrome::windowDpi(wnd_);
-        const int insetLeft = (fullscreen_ || IsZoomed(wnd_)) ? 0 : pola::chrome::scaleDpi(4, dpi);
-        const int insetTop = (fullscreen_ || IsZoomed(wnd_)) ? 0 : pola::chrome::scaleDpi(3, dpi);
+        const int inset = pola::chrome::resizeInset(wnd_, fullscreen_);
         POINT pt{
-            insetLeft + pola::chrome::scaleDpi(static_cast<int>(std::lround(cssX)), dpi),
-            insetTop + pola::chrome::scaleDpi(static_cast<int>(std::lround(cssY)), dpi)
+            inset + pola::chrome::scaleDpi(static_cast<int>(std::lround(cssX)), dpi),
+            inset + pola::chrome::scaleDpi(static_cast<int>(std::lround(cssY)), dpi)
         };
         ClientToScreen(wnd_, &pt);
         const UINT cmd = static_cast<UINT>(TrackPopupMenuEx(hMenu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, wnd_, nullptr));
@@ -3068,17 +3157,7 @@ private:
             pola::chrome::applySnapPreset(wnd_, preset.c_str());
             postRpcSuccess(id, ok);
         } else if (method == L"playback.ctrl") {
-            auto ctl = play_control::get();
-            const auto act = params.GetNamedString(L"act", L"play");
-            if (act == L"play") ctl->play_or_pause();
-            else if (act == L"prev") {
-                if ((ctl->is_playing() || ctl->is_paused()) && ctl->playback_get_position() > 1.0)
-                    ctl->playback_seek(0.0);
-                else
-                    ctl->previous();
-            } else if (act == L"next") ctl->next();
-            else if (act == L"shuffle" || act == L"repeat") changeOrder(act);
-            refreshPlayback_ = true;
+            controlPlayback(params.GetNamedString(L"act", L"play"));
             postRpcSuccess(id, ok);
         } else if (method == L"playback.seek") {
             updateTrack();

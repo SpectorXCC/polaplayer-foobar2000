@@ -1,5 +1,5 @@
-import { JSX } from 'preact';
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { ComponentChildren, JSX } from 'preact';
+import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import {
   AlbumDetailResponse,
   AlbumTabId,
@@ -88,6 +88,130 @@ const SONGS_GROUPS: Array<{ id: AllSongsGroupMode; key: string }> = [
   { id: 'both', key: 'group.both' }
 ];
 
+const SKELETON_ROWS = [0, 1, 2, 3, 4, 5];
+const SKELETON_CARDS = [0, 1, 2, 3, 4, 5, 6, 7];
+
+function TrackListSkeleton({ label, showCover = true }: { label: string; showCover?: boolean }): JSX.Element {
+  return (
+    <div className="skeleton-list" role="status" aria-busy="true" aria-label={label}>
+      {SKELETON_ROWS.map((idx) => (
+        <div key={idx} className="skeleton-row" style={showCover ? undefined : { gridTemplateColumns: '32px 1fr 48px' }}>
+          <div className="skeleton-bar w32" />
+          {showCover && <div className="skeleton-art" />}
+          <div className="skeleton-stack">
+            <div className="skeleton-bar w60" />
+            <div className="skeleton-bar sm" />
+          </div>
+          <div className="skeleton-bar w32" />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function CardGridSkeleton({ label, circle = false }: { label: string; circle?: boolean }): JSX.Element {
+  return (
+    <div className="skeleton-grid-wrap" role="status" aria-busy="true" aria-label={label}>
+      <div className="pl-card-grid">
+        {SKELETON_CARDS.map((idx) => (
+          <div key={idx} className="skeleton-card">
+            <div className={`skeleton-card-art skeleton-art ${circle ? 'circle' : ''}`} />
+            <div className="skeleton-bar w60" />
+            <div className="skeleton-bar sm" />
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function HorizontalShelf({
+  lang,
+  itemCount,
+  children
+}: {
+  lang: LangCode;
+  itemCount: number;
+  children: ComponentChildren;
+}): JSX.Element {
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  const rafRef = useRef(0);
+  const [edges, setEdges] = useState<{ left: boolean; right: boolean }>({ left: false, right: false });
+
+  const syncEdges = useCallback(() => {
+    rafRef.current = 0;
+    const el = scrollerRef.current;
+    if (!el) return;
+    const left = el.scrollLeft > 2;
+    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 2;
+    setEdges((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
+  }, []);
+
+  const scheduleSync = useCallback(() => {
+    if (rafRef.current) return;
+    rafRef.current = window.requestAnimationFrame(syncEdges);
+  }, [syncEdges]);
+
+  useEffect(() => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    syncEdges();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(scheduleSync) : null;
+    ro?.observe(el);
+    window.addEventListener('resize', scheduleSync);
+    return () => {
+      if (rafRef.current) {
+        window.cancelAnimationFrame(rafRef.current);
+        rafRef.current = 0;
+      }
+      ro?.disconnect();
+      window.removeEventListener('resize', scheduleSync);
+    };
+  }, [itemCount, syncEdges, scheduleSync]);
+
+  const scrollByDir = (dir: -1 | 1) => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    const step = Math.max(200, Math.round(el.clientWidth * 0.78));
+    const prefersReduced =
+      typeof window !== 'undefined' &&
+      Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+    el.scrollBy({ left: dir * step, behavior: prefersReduced ? 'auto' : 'smooth' });
+  };
+
+  return (
+    <div className={`h-shelf-wrap ${edges.left ? 'has-left' : ''} ${edges.right ? 'has-right' : ''}`}>
+      <div
+        ref={scrollerRef}
+        className={`h-shelf ${edges.left ? 'more-start' : ''} ${edges.right ? 'more-end' : ''}`}
+        onScroll={scheduleSync}
+      >
+        {children}
+      </div>
+      {edges.left && (
+        <button
+          type="button"
+          className="shelf-nav-btn prev"
+          aria-label={t(lang, 'aria.scroll_left')}
+          onClick={() => scrollByDir(-1)}
+        >
+          <Icon name="chevronLeft" size={18} />
+        </button>
+      )}
+      {edges.right && (
+        <button
+          type="button"
+          className="shelf-nav-btn next"
+          aria-label={t(lang, 'aria.scroll_right')}
+          onClick={() => scrollByDir(1)}
+        >
+          <Icon name="chevronRight" size={18} />
+        </button>
+      )}
+    </div>
+  );
+}
+
 export function MainShell({
   lang,
   settings,
@@ -131,11 +255,25 @@ export function MainShell({
     totalDuration: 0
   });
   const [allSongsLoading, setAllSongsLoading] = useState(false);
+  const allSongsLoadMoreRef = useRef(false);
+  const allSongsGenRef = useRef(0);
+  const allSongsScrollRafRef = useRef(0);
 
   const [plSort, setPlSort] = useState<PlaylistSortKey>('default');
   const [plAsc, setPlAsc] = useState(true);
   const [detail, setDetail] = useState<PlaylistDetailResponse | null>(null);
-  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailFailed, setDetailFailed] = useState(false);
+  const [plLoadingMore, setPlLoadingMore] = useState(false);
+  const plLoadMoreRef = useRef(false);
+  const plReqGenRef = useRef(0);
+
+  const [albumsLoadingMore, setAlbumsLoadingMore] = useState(false);
+  const albumsLoadMoreRef = useRef(false);
+  const albumsReqGenRef = useRef(0);
+
+  const [artistsLoadingMore, setArtistsLoadingMore] = useState(false);
+  const artistsLoadMoreRef = useRef(false);
+  const artistsReqGenRef = useRef(0);
 
   const [queryInput, setQueryInput] = useState(searchStatus.query || '');
   const [debouncedQuery, setDebouncedQuery] = useState(searchStatus.query || '');
@@ -148,10 +286,29 @@ export function MainShell({
   const canLoveAlbum = Boolean(caps?.lovedKinds.includes('album'));
   const canFollowArtist = Boolean(caps?.lovedKinds.includes('artist'));
 
-  // Scroll back to top on route change
+  // Scroll back to top on route, tab, sort, group, search, or source changes
   useEffect(() => {
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
-  }, [route.kind, route.kind === 'playlist' || route.kind === 'album' || route.kind === 'artist' ? route.id : '']);
+  }, [
+    route.kind,
+    route.kind === 'playlist' || route.kind === 'album' || route.kind === 'artist' ? route.id : '',
+    albumsTab,
+    songsGroup,
+    plSort,
+    plAsc,
+    debouncedQuery,
+    settings.activeSource,
+    settings.activeServerId
+  ]);
+
+  useEffect(() => {
+    return () => {
+      if (allSongsScrollRafRef.current) {
+        window.cancelAnimationFrame(allSongsScrollRafRef.current);
+        allSongsScrollRafRef.current = 0;
+      }
+    };
+  }, []);
 
   // Home loader
   useEffect(() => {
@@ -167,8 +324,12 @@ export function MainShell({
   useEffect(() => {
     if (route.kind !== 'albums') return;
     let alive = true;
+    const gen = ++albumsReqGenRef.current;
+    albumsLoadMoreRef.current = false;
+    setAlbumsLoadingMore(false);
+    setAlbumsData((prev) => (prev && prev.tab === albumsTab ? prev : null));
     rpc<BrowseAlbumsResponse>('browse.albums', { tab: albumsTab, offset: 0, limit: 60 })
-      .then((res) => { if (alive) setAlbumsData(res); })
+      .then((res) => { if (alive && albumsReqGenRef.current === gen) setAlbumsData(res); })
       .catch(() => {});
     return () => { alive = false; };
   }, [route.kind, albumsTab, settings.activeSource, settings.activeServerId, browseRevision]);
@@ -177,6 +338,7 @@ export function MainShell({
   useEffect(() => {
     if (route.kind !== 'album') return;
     let alive = true;
+    setAlbumDetail((prev) => (prev && prev.meta?.id === route.id ? prev : null));
     rpc<AlbumDetailResponse>('browse.album', { id: route.id })
       .then((res) => { if (alive) setAlbumDetail(res); })
       .catch(() => {});
@@ -187,8 +349,11 @@ export function MainShell({
   useEffect(() => {
     if (route.kind !== 'artists') return;
     let alive = true;
+    const gen = ++artistsReqGenRef.current;
+    artistsLoadMoreRef.current = false;
+    setArtistsLoadingMore(false);
     rpc<BrowseArtistsResponse>('browse.artists', { offset: 0, limit: 120 })
-      .then((res) => { if (alive) setArtistsData(res); })
+      .then((res) => { if (alive && artistsReqGenRef.current === gen) setArtistsData(res); })
       .catch(() => {});
     return () => { alive = false; };
   }, [route.kind, settings.activeSource, settings.activeServerId, browseRevision]);
@@ -197,6 +362,7 @@ export function MainShell({
   useEffect(() => {
     if (route.kind !== 'artist') return;
     let alive = true;
+    setArtistDetail((prev) => (prev && prev.meta?.id === route.id ? prev : null));
     rpc<ArtistDetailResponse>('browse.artist', { id: route.id })
       .then((res) => { if (alive) setArtistDetail(res); })
       .catch(() => {});
@@ -227,16 +393,18 @@ export function MainShell({
   useEffect(() => {
     if (route.kind !== 'all_songs' || isNavidrome) return;
     let alive = true;
+    const gen = ++allSongsGenRef.current;
+    allSongsLoadMoreRef.current = false;
     setAllSongsLoading(true);
     rpc<AllSongsPageResponse>('browse.allSongs', { group: songsGroup, offset: 0, limit: 250 })
       .then((res) => {
-        if (!alive) return;
+        if (!alive || allSongsGenRef.current !== gen) return;
         setAllSongsRows(res.rows);
         setAllSongsMeta({ totalRows: res.totalRows, totalSongs: res.totalSongs, totalDuration: res.totalDuration });
         if (res.replaygain) setLocalRg(res.replaygain);
         setAllSongsLoading(false);
       })
-      .catch(() => { if (alive) setAllSongsLoading(false); });
+      .catch(() => { if (alive && allSongsGenRef.current === gen) setAllSongsLoading(false); });
     return () => { alive = false; };
   }, [route.kind, songsGroup, isNavidrome, browseRevision]);
 
@@ -244,21 +412,26 @@ export function MainShell({
   useEffect(() => {
     if (route.kind !== 'playlist') return;
     let alive = true;
-    setDetailLoading(true);
+    const targetId = route.id;
+    const gen = ++plReqGenRef.current;
+    plLoadMoreRef.current = false;
+    setPlLoadingMore(false);
+    setDetail((prev) => (prev && prev.id === targetId ? prev : null));
+    setDetailFailed(false);
     rpc<PlaylistDetailResponse>('playlists.tracks', {
-      id: route.id,
+      id: targetId,
       offset: 0,
       limit: 250,
       sort: plSort,
       asc: plAsc
     })
       .then((res) => {
-        if (alive) {
+        if (alive && plReqGenRef.current === gen && res.id === targetId) {
           setDetail(res);
-          setDetailLoading(false);
+          setDetailFailed(false);
         }
       })
-      .catch(() => { if (alive) setDetailLoading(false); });
+      .catch(() => { if (alive && plReqGenRef.current === gen) setDetailFailed(true); });
     return () => { alive = false; };
   }, [route, plSort, plAsc, playlists.revision, settings.activeSource, settings.activeServerId, browseRevision]);
 
@@ -295,16 +468,48 @@ export function MainShell({
     void rpc('browse.playList', { kind: 'album', id: albumId, index, shuffle });
   };
 
-  const loadMoreAllSongs = () => {
-    if (allSongsLoading || allSongsRows.length >= allSongsMeta.totalRows) return;
-    setAllSongsLoading(true);
-    const offset = allSongsRows.length;
-    rpc<AllSongsPageResponse>('browse.allSongs', { group: songsGroup, offset, limit: 250 })
-      .then((res) => {
-        setAllSongsRows((prev) => [...prev, ...res.rows]);
-        setAllSongsLoading(false);
+  const loadMoreArtists = () => {
+    if (!artistsData || !artistsData.hasMore || artistsLoadMoreRef.current || artistsLoadingMore) return;
+    const gen = artistsReqGenRef.current;
+    const expectedOffset = artistsData.items.length;
+    artistsLoadMoreRef.current = true;
+    setArtistsLoadingMore(true);
+    rpc<BrowseArtistsResponse>('browse.artists', { offset: expectedOffset, limit: 120 })
+      .then((more) => {
+        if (artistsReqGenRef.current !== gen) return;
+        setArtistsData((prev) =>
+          prev && prev.items.length === expectedOffset
+            ? { ...more, items: [...prev.items, ...more.items] }
+            : prev
+        );
       })
-      .catch(() => setAllSongsLoading(false));
+      .catch(() => {})
+      .finally(() => {
+        if (artistsReqGenRef.current === gen) {
+          artistsLoadMoreRef.current = false;
+          setArtistsLoadingMore(false);
+        }
+      });
+  };
+
+  const loadMoreAllSongs = () => {
+    if (allSongsLoadMoreRef.current || allSongsLoading || allSongsRows.length >= allSongsMeta.totalRows) return;
+    const gen = allSongsGenRef.current;
+    const expectedOffset = allSongsRows.length;
+    allSongsLoadMoreRef.current = true;
+    setAllSongsLoading(true);
+    rpc<AllSongsPageResponse>('browse.allSongs', { group: songsGroup, offset: expectedOffset, limit: 250 })
+      .then((res) => {
+        if (allSongsGenRef.current !== gen) return;
+        setAllSongsRows((prev) => (prev.length === expectedOffset ? [...prev, ...res.rows] : prev));
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (allSongsGenRef.current === gen) {
+          allSongsLoadMoreRef.current = false;
+          setAllSongsLoading(false);
+        }
+      });
   };
 
   const NavidromePreviewBanner = (titleKey: string) => (
@@ -350,6 +555,7 @@ export function MainShell({
             <input
               type="search"
               className="search-input"
+              aria-label={t(lang, 'search.title')}
               placeholder={t(lang, 'search.placeholder')}
               value={queryInput}
               autoFocus
@@ -359,7 +565,7 @@ export function MainShell({
               <button
                 type="button"
                 className="icon-btn"
-                aria-label="Clear search"
+                aria-label={t(lang, 'aria.clear_search')}
                 onClick={() => handleSearchInput('')}
               >
                 <Icon name="close" size={14} />
@@ -383,7 +589,7 @@ export function MainShell({
                 <div className="section-head">
                   <h2>{t(lang, 'search.artists')}</h2>
                 </div>
-                <div className="h-shelf scroll-x">
+                <HorizontalShelf lang={lang} itemCount={searchFull.artists.length}>
                   {searchFull.artists.map((ar) => (
                     <div key={ar.id} className="shelf-card-wrap">
                       <ArtistCard
@@ -393,7 +599,7 @@ export function MainShell({
                       />
                     </div>
                   ))}
-                </div>
+                </HorizontalShelf>
               </section>
             )}
 
@@ -402,7 +608,7 @@ export function MainShell({
                 <div className="section-head">
                   <h2>{t(lang, 'search.albums')}</h2>
                 </div>
-                <div className="h-shelf scroll-x">
+                <HorizontalShelf lang={lang} itemCount={searchFull.albums.length}>
                   {searchFull.albums.map((al) => (
                     <div key={al.id} className="shelf-card-wrap">
                       <AlbumCard
@@ -413,7 +619,7 @@ export function MainShell({
                       />
                     </div>
                   ))}
-                </div>
+                </HorizontalShelf>
               </section>
             )}
 
@@ -454,13 +660,45 @@ export function MainShell({
 
   // 2. PLAYLIST DETAIL VIEW (with Sort dropdown + Direction + Drag-Drop)
   if (route.kind === 'playlist') {
+    const activeDetail = detail && detail.id === route.id ? detail : null;
     const summary = playlists.list.find((p) => p.id === route.id);
-    const meta = detail?.meta || summary;
+    const meta = activeDetail?.meta || summary;
     const plName = meta?.name || t(lang, 'meta.playlist_sub');
     const bgGrad = headerGradientBg(meta?.hue, meta?.id || plName, settings.light);
     const totalDur = meta?.duration || 0;
-    const totalCount = detail ? detail.total : meta?.songCount || 0;
+    const totalCount = activeDetail ? activeDetail.total : meta?.songCount || 0;
     const canDropPl = !isNavidrome && meta?.editable !== false;
+
+    const loadMorePlaylist = () => {
+      if (!activeDetail || plLoadMoreRef.current || activeDetail.rows.length >= activeDetail.total) return;
+      const gen = plReqGenRef.current;
+      const targetId = activeDetail.id;
+      const expectedOffset = activeDetail.rows.length;
+      plLoadMoreRef.current = true;
+      setPlLoadingMore(true);
+      rpc<PlaylistDetailResponse>('playlists.tracks', {
+        id: targetId,
+        offset: expectedOffset,
+        limit: 250,
+        sort: plSort,
+        asc: plAsc
+      })
+        .then((next) => {
+          if (plReqGenRef.current !== gen) return;
+          setDetail((prev) =>
+            prev && prev.id === next.id && prev.rows.length === expectedOffset
+              ? { ...next, rows: [...prev.rows, ...next.rows] }
+              : prev
+          );
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (plReqGenRef.current === gen) {
+            plLoadMoreRef.current = false;
+            setPlLoadingMore(false);
+          }
+        });
+    };
 
     return (
       <main
@@ -496,7 +734,7 @@ export function MainShell({
             <Cover
               url={meta?.coverUrl}
               seed={meta?.id || plName}
-              size={184}
+              size="var(--hero-cover-size)"
               radius={8}
               contain
               className="hero-cover"
@@ -557,7 +795,7 @@ export function MainShell({
             <div className="sort-ctrl-group">
               <select
                 className="pola-select"
-                aria-label="Playlist sort order"
+                aria-label={t(lang, 'aria.pl_sort')}
                 value={plSort}
                 onChange={(e) => setPlSort((e.currentTarget as HTMLSelectElement).value as PlaylistSortKey)}
               >
@@ -570,7 +808,7 @@ export function MainShell({
               <button
                 type="button"
                 className="icon-btn sort-dir-btn"
-                aria-label={plAsc ? 'Ascending' : 'Descending'}
+                aria-label={plAsc ? t(lang, 'aria.sort_asc') : t(lang, 'aria.sort_desc')}
                 onClick={() => setPlAsc((a) => !a)}
               >
                 <Icon name={plAsc ? 'arrowUp' : 'arrowDown'} size={15} />
@@ -578,9 +816,13 @@ export function MainShell({
             </div>
         </div>
 
-        {detailLoading && !detail ? (
-          <div className="center-note">{t(lang, 'nav.syncing_nv')}</div>
-        ) : detail && detail.rows.length === 0 ? (
+        {!activeDetail ? (
+          detailFailed ? (
+            <div className="center-note">{t(lang, 'nav.server_unreachable')}</div>
+          ) : (
+            <TrackListSkeleton label={isNavidrome ? t(lang, 'nav.syncing_nv') : t(lang, 'btn.loading')} />
+          )
+        ) : activeDetail.rows.length === 0 ? (
           <div className="empty-detail">
             <h3>{t(lang, 'empty.pl_empty')}</h3>
             <p>{t(lang, 'empty.pl_empty_sub')}</p>
@@ -603,21 +845,21 @@ export function MainShell({
               </div>
             )}
           </div>
-        ) : detail ? (
+        ) : (
           <>
             <TrackTable
               lang={lang}
-              rows={detail.rows}
+              rows={activeDetail.rows}
               currentTrack={track}
               canLoveSong={canLoveSong}
               scrollContainerRef={scrollRef}
               onPlay={(_, idx) =>
-                void rpc('playlists.play', { id: detail.id, index: idx, sort: plSort, asc: plAsc })
+                void rpc('playlists.play', { id: activeDetail.id, index: idx, sort: plSort, asc: plAsc })
               }
               onEnqueue={(row, idx) =>
                 void rpc('queue.enqueue', {
                   scope: 'playlist',
-                  playlistId: detail.id,
+                  playlistId: activeDetail.id,
                   index: row.origIndex ?? idx
                 })
               }
@@ -628,7 +870,7 @@ export function MainShell({
                     row,
                     index: row.origIndex ?? idx,
                     contextKind: 'playlist',
-                    playlistId: detail.id,
+                    playlistId: activeDetail.id,
                     editable: meta?.editable !== false
                   },
                   x,
@@ -638,38 +880,58 @@ export function MainShell({
               onOpenAlbum={(aid) => onNavigate({ kind: 'album', id: aid })}
               onOpenArtist={(arid) => onNavigate({ kind: 'artist', id: arid })}
             />
-            {detail.total > detail.rows.length && (
+            {activeDetail.total > activeDetail.rows.length && (
               <div className="load-more-wrap">
                 <button
                   type="button"
                   className="action-outline-btn"
-                  onClick={() => {
-                    rpc<PlaylistDetailResponse>('playlists.tracks', {
-                      id: detail.id,
-                      offset: detail.rows.length,
-                      limit: 250,
-                      sort: plSort,
-                      asc: plAsc
-                    }).then((next) => {
-                      setDetail((prev) =>
-                        prev && prev.id === next.id ? { ...next, rows: [...prev.rows, ...next.rows] } : next
-                      );
-                    }).catch(() => {});
-                  }}
+                  disabled={plLoadingMore}
+                  onClick={loadMorePlaylist}
                 >
-                  {t(lang, 'btn.load_more_albums').replace(/albums|专辑/gi, '').trim() || 'Load more'} ({detail.rows.length} / {detail.total})
+                  {plLoadingMore ? t(lang, 'btn.loading') : t(lang, 'btn.load_more')} ({activeDetail.rows.length} / {activeDetail.total})
                 </button>
               </div>
             )}
           </>
-        ) : null}
+        )}
       </main>
     );
   }
 
   // 3. ALBUMS VIEW (5-Tab + Option A Hover + Pagination)
   if (route.kind === 'albums') {
-    const items = albumsData?.items || [];
+    const activeAlbums = albumsData && albumsData.tab === albumsTab ? albumsData : null;
+    const items = activeAlbums?.items || [];
+
+    const loadMoreAlbums = () => {
+      if (!activeAlbums || !activeAlbums.hasMore || albumsLoadMoreRef.current) return;
+      const gen = albumsReqGenRef.current;
+      const expectedOffset = items.length;
+      const tab = albumsTab;
+      albumsLoadMoreRef.current = true;
+      setAlbumsLoadingMore(true);
+      rpc<BrowseAlbumsResponse>('browse.albums', {
+        tab,
+        offset: expectedOffset,
+        limit: 60
+      })
+        .then((more) => {
+          if (albumsReqGenRef.current !== gen) return;
+          setAlbumsData((prev) => {
+            if (!prev || prev.tab !== tab || prev.items.length !== expectedOffset) return prev;
+            const seen = new Set(prev.items.map((a) => a.id));
+            const unique = more.items.filter((a) => !seen.has(a.id));
+            return { ...more, items: [...prev.items, ...unique] };
+          });
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (albumsReqGenRef.current === gen) {
+            albumsLoadMoreRef.current = false;
+            setAlbumsLoadingMore(false);
+          }
+        });
+    };
 
     return (
       <main ref={scrollRef} className="card main-pane scroll-area">
@@ -684,7 +946,7 @@ export function MainShell({
             <span className="muted-count">{albumsData ? fmtNum(albumsData.total) : ''}</span>
           </div>
 
-          <div className="alb-tab-row" role="tablist" aria-label="Album sort tabs">
+          <div className="alb-tab-row" role="tablist" aria-label={t(lang, 'aria.album_tabs')}>
             {ALBUM_TABS.map((tab) => (
               <button
                 key={tab.id}
@@ -708,8 +970,8 @@ export function MainShell({
           </div>
         </div>
 
-        {!albumsData ? (
-          <div className="center-note">{t(lang, 'btn.loading')}</div>
+        {!activeAlbums ? (
+          <CardGridSkeleton label={t(lang, 'btn.loading')} />
         ) : items.length === 0 ? (
           <div className="empty-detail">
             <h3>{t(lang, 'empty.lib_empty')}</h3>
@@ -728,24 +990,15 @@ export function MainShell({
                 />
               ))}
             </div>
-            {albumsData.hasMore && (
+            {activeAlbums.hasMore && (
               <div className="load-more-wrap">
                 <button
                   type="button"
                   className="action-outline-btn"
-                  onClick={() => {
-                    rpc<BrowseAlbumsResponse>('browse.albums', {
-                      tab: albumsTab,
-                      offset: items.length,
-                      limit: 60
-                    }).then((more) => {
-                      setAlbumsData((prev) =>
-                        prev ? { ...more, items: [...prev.items, ...more.items] } : more
-                      );
-                    }).catch(() => {});
-                  }}
+                  disabled={albumsLoadingMore}
+                  onClick={loadMoreAlbums}
                 >
-                  {t(lang, 'btn.load_more_albums')} ({items.length} / {albumsData.total})
+                  {albumsLoadingMore ? t(lang, 'btn.loading') : t(lang, 'btn.load_more_albums')} ({items.length} / {activeAlbums.total})
                 </button>
               </div>
             )}
@@ -757,7 +1010,14 @@ export function MainShell({
 
   // 4. ALBUM DETAIL VIEW
   if (route.kind === 'album') {
-    const meta = albumDetail?.meta;
+    const activeAlbum = albumDetail && albumDetail.meta?.id === route.id ? albumDetail : null;
+    const albumSummary =
+      albumsData?.items.find((a) => a.id === route.id) ||
+      homeData?.recentAlbums.find((a) => a.id === route.id) ||
+      lovedData?.albums.find((a) => a.id === route.id) ||
+      searchFull?.albums.find((a) => a.id === route.id) ||
+      artistDetail?.albums.find((a) => a.id === route.id);
+    const meta = activeAlbum?.meta || albumSummary;
     const hue = resolveHue(meta?.hueKey, meta?.hue);
     const bgGrad = headerGradientBg(hue, route.id, settings.light);
 
@@ -776,7 +1036,7 @@ export function MainShell({
             <Cover
               url={meta?.coverUrl}
               seed={route.id}
-              size={188}
+              size="var(--hero-cover-size)"
               radius={8}
               contain
               className="hero-cover"
@@ -834,12 +1094,12 @@ export function MainShell({
           )}
         </div>
 
-        {!albumDetail ? (
-          <div className="center-note">{t(lang, 'btn.loading')}</div>
+        {!activeAlbum ? (
+          <TrackListSkeleton label={t(lang, 'btn.loading')} showCover={false} />
         ) : (
           <TrackTable
             lang={lang}
-            rows={albumDetail.rows}
+            rows={activeAlbum.rows}
             currentTrack={track}
             showCover={false}
             secondaryColumn="none"
@@ -877,7 +1137,7 @@ export function MainShell({
         </div>
 
         {!artistsData ? (
-          <div className="center-note">{t(lang, 'btn.loading')}</div>
+          <CardGridSkeleton circle label={t(lang, 'btn.loading')} />
         ) : items.length === 0 ? (
           <div className="empty-detail">
             <h3>{t(lang, 'empty.lib_empty')}</h3>
@@ -900,18 +1160,10 @@ export function MainShell({
                 <button
                   type="button"
                   className="action-outline-btn"
-                  onClick={() => {
-                    rpc<BrowseArtistsResponse>('browse.artists', {
-                      offset: items.length,
-                      limit: 120
-                    }).then((more) => {
-                      setArtistsData((prev) =>
-                        prev ? { ...more, items: [...prev.items, ...more.items] } : more
-                      );
-                    }).catch(() => {});
-                  }}
+                  disabled={artistsLoadingMore}
+                  onClick={loadMoreArtists}
                 >
-                  Load more ({items.length} / {artistsData.total})
+                  {artistsLoadingMore ? t(lang, 'btn.loading') : t(lang, 'btn.load_more_artists')} ({items.length} / {artistsData.total})
                 </button>
               </div>
             )}
@@ -923,11 +1175,17 @@ export function MainShell({
 
   // 6. ARTIST DETAIL VIEW
   if (route.kind === 'artist') {
-    const meta = artistDetail?.meta;
+    const activeArtist = artistDetail && artistDetail.meta?.id === route.id ? artistDetail : null;
+    const artistSummary =
+      artistsData?.items.find((a) => a.id === route.id) ||
+      homeData?.artists.find((a) => a.id === route.id) ||
+      lovedData?.artists.find((a) => a.id === route.id) ||
+      searchFull?.artists.find((a) => a.id === route.id);
+    const meta = activeArtist?.meta || artistSummary;
     const hue = resolveHue(meta?.hueKey, meta?.hue);
     const bgGrad = headerGradientBg(hue, route.id, settings.light);
-    const topRows = artistDetail?.topRows || [];
-    const albums = artistDetail?.albums || [];
+    const topRows = activeArtist?.topRows || [];
+    const albums = activeArtist?.albums || [];
 
     return (
       <main ref={scrollRef} className="card main-pane scroll-area">
@@ -944,7 +1202,7 @@ export function MainShell({
             <Cover
               url={meta?.coverUrl}
               seed={route.id}
-              size={172}
+              size="var(--hero-cover-size)"
               circle
               contain={false}
               fallbackIcon="artist"
@@ -952,7 +1210,7 @@ export function MainShell({
             />
             <div className="detail-hero-info">
               <div className="eyebrow">{t(lang, 'eyebrow.artist')}</div>
-              <h1 className="hero-title">{meta?.name || route.id}</h1>
+              <h1 className="hero-title">{meta?.name || t(lang, 'meta.artist_sub')}</h1>
               {meta && (
                 <div className="hero-meta">
                   <span>
@@ -960,7 +1218,7 @@ export function MainShell({
                       ? t(lang, 'meta.album_one')
                       : t(lang, 'meta.album_count', fmtNum(meta.albumCount))}
                   </span>
-                  <span>· {t(lang, 'meta.songs', fmtNum(meta.songCount))}</span>
+                  {meta.songCount > 0 && <span>· {t(lang, 'meta.songs', fmtNum(meta.songCount))}</span>}
                 </div>
               )}
             </div>
@@ -1035,22 +1293,26 @@ export function MainShell({
           </section>
         )}
 
-        <section className="browse-section">
-          <div className="section-head">
-            <h2>{t(lang, 'nav.albums')}</h2>
-          </div>
-          <div className="pl-card-grid">
-            {albums.map((al) => (
-              <AlbumCard
-                key={al.id}
-                album={al}
-                lang={lang}
-                onOpen={(a) => onNavigate({ kind: 'album', id: a.id })}
-                onPlay={(a) => playAlbum(a.id)}
-              />
-            ))}
-          </div>
-        </section>
+        {!activeArtist ? (
+          <CardGridSkeleton label={t(lang, 'btn.loading')} />
+        ) : (
+          <section className="browse-section">
+            <div className="section-head">
+              <h2>{t(lang, 'nav.albums')}</h2>
+            </div>
+            <div className="pl-card-grid">
+              {albums.map((al) => (
+                <AlbumCard
+                  key={al.id}
+                  album={al}
+                  lang={lang}
+                  onOpen={(a) => onNavigate({ kind: 'album', id: a.id })}
+                  onPlay={(a) => playAlbum(a.id)}
+                />
+              ))}
+            </div>
+          </section>
+        )}
       </main>
     );
   }
@@ -1105,7 +1367,7 @@ export function MainShell({
         </div>
 
         {!lovedData ? (
-          <div className="center-note">{t(lang, 'btn.loading')}</div>
+          <TrackListSkeleton label={t(lang, 'btn.loading')} />
         ) : songs.length === 0 && lovedAlbums.length === 0 && lovedArtists.length === 0 ? (
           <div className="empty-detail">
             <p>{t(lang, 'empty.loved_empty')}</p>
@@ -1136,7 +1398,7 @@ export function MainShell({
                   <h2>{t(lang, 'home.fav_albums')}</h2>
                   <span className="muted-count">{fmtNum(lovedAlbums.length)}</span>
                 </div>
-                <div className="h-shelf scroll-x">
+                <HorizontalShelf lang={lang} itemCount={lovedAlbums.length}>
                   {lovedAlbums.map((al) => (
                     <div key={al.id} className="shelf-card-wrap">
                       <AlbumCard
@@ -1147,7 +1409,7 @@ export function MainShell({
                       />
                     </div>
                   ))}
-                </div>
+                </HorizontalShelf>
               </section>
             )}
 
@@ -1157,7 +1419,7 @@ export function MainShell({
                   <h2>{t(lang, 'home.followed_artists')}</h2>
                   <span className="muted-count">{fmtNum(lovedArtists.length)}</span>
                 </div>
-                <div className="h-shelf scroll-x">
+                <HorizontalShelf lang={lang} itemCount={lovedArtists.length}>
                   {lovedArtists.map((ar) => (
                     <div key={ar.id} className="shelf-card-wrap">
                       <ArtistCard
@@ -1167,7 +1429,7 @@ export function MainShell({
                       />
                     </div>
                   ))}
-                </div>
+                </HorizontalShelf>
               </section>
             )}
           </>
@@ -1228,7 +1490,7 @@ export function MainShell({
         </div>
 
         {!randomData ? (
-          <div className="center-note">{t(lang, 'btn.loading')}</div>
+          <TrackListSkeleton label={t(lang, 'btn.loading')} />
         ) : rows.length === 0 ? (
           <div className="empty-detail">
             <h3>{t(lang, 'empty.lib_empty')}</h3>
@@ -1269,9 +1531,13 @@ export function MainShell({
         className="card main-pane scroll-area"
         onScroll={(e) => {
           const el = e.currentTarget as HTMLElement;
-          if (el.scrollTop + el.clientHeight >= el.scrollHeight - 420) {
-            loadMoreAllSongs();
-          }
+          if (allSongsScrollRafRef.current) return;
+          allSongsScrollRafRef.current = window.requestAnimationFrame(() => {
+            allSongsScrollRafRef.current = 0;
+            if (el.scrollTop + el.clientHeight >= el.scrollHeight - 420) {
+              loadMoreAllSongs();
+            }
+          });
         }}
       >
         <div
@@ -1286,7 +1552,7 @@ export function MainShell({
             )}
           </div>
           <div className="detail-hero-body">
-            <Cover url={playlists.libCoverUrl} seed="all-songs" size={180} radius={8} contain className="hero-cover" />
+            <Cover url={playlists.libCoverUrl} seed="all-songs" size="var(--hero-cover-size)" radius={8} contain className="hero-cover" />
             <div className="detail-hero-info">
               <div className="eyebrow">{t(lang, 'eyebrow.library')}</div>
               <h1 className="hero-title">{t(lang, 'nav.all_songs')}</h1>
@@ -1351,7 +1617,7 @@ export function MainShell({
           <div className="sort-ctrl-group">
             <select
               className="pola-select"
-              aria-label="Group songs by"
+              aria-label={t(lang, 'aria.group_songs')}
               value={songsGroup}
               onChange={(e) => setSongsGroup((e.currentTarget as HTMLSelectElement).value as AllSongsGroupMode)}
             >
@@ -1390,8 +1656,8 @@ export function MainShell({
             />
             {allSongsRows.length < allSongsMeta.totalRows && (
               <div className="load-more-wrap">
-                <button type="button" className="action-outline-btn" onClick={loadMoreAllSongs}>
-                  {t(lang, 'btn.loading')} ({allSongsRows.length} / {allSongsMeta.totalRows})
+                <button type="button" className="action-outline-btn" disabled={allSongsLoading} onClick={loadMoreAllSongs}>
+                  {allSongsLoading ? t(lang, 'btn.loading') : t(lang, 'btn.load_more')} ({allSongsRows.length} / {allSongsMeta.totalRows})
                 </button>
               </div>
             )}
@@ -1496,6 +1762,8 @@ export function MainShell({
                       <button
                         type="button"
                         className={`trk-heart-btn ${tr.loved ? 'loved' : ''}`}
+                        aria-label={tr.loved ? t(lang, 'menu.trk_unstar') : t(lang, 'menu.trk_star')}
+                        aria-pressed={Boolean(tr.loved)}
                         onClick={() => onToggleLoved(tr)}
                       >
                         <Icon name={tr.loved ? 'heart' : 'heartO'} size={15} />
@@ -1504,6 +1772,7 @@ export function MainShell({
                     <button
                       type="button"
                       className="trk-q-btn"
+                      aria-label={t(lang, 'menu.trk_queue')}
                       onClick={() => void rpc('browse.enqueueTrack', { trackId: tr.id })}
                     >
                       <Icon name="add" size={15} />
@@ -1531,8 +1800,8 @@ export function MainShell({
             })}
             {allSongsRows.length < allSongsMeta.totalRows && (
               <div className="load-more-wrap">
-                <button type="button" className="action-outline-btn" onClick={loadMoreAllSongs}>
-                  Load more ({allSongsRows.length} / {allSongsMeta.totalRows})
+                <button type="button" className="action-outline-btn" disabled={allSongsLoading} onClick={loadMoreAllSongs}>
+                  {allSongsLoading ? t(lang, 'btn.loading') : t(lang, 'btn.load_more')} ({allSongsRows.length} / {allSongsMeta.totalRows})
                 </button>
               </div>
             )}
@@ -1612,7 +1881,7 @@ export function MainShell({
               {t(lang, 'btn.see_all')}
             </button>
           </div>
-          <div className="h-shelf scroll-x">
+          <HorizontalShelf lang={lang} itemCount={recentAlbums.length}>
             {recentAlbums.map((al) => (
               <div key={al.id} className="shelf-card-wrap">
                 <AlbumCard
@@ -1623,7 +1892,7 @@ export function MainShell({
                 />
               </div>
             ))}
-          </div>
+          </HorizontalShelf>
         </section>
       )}
 
@@ -1679,7 +1948,7 @@ export function MainShell({
               {t(lang, 'btn.see_all')}
             </button>
           </div>
-          <div className="h-shelf scroll-x">
+          <HorizontalShelf lang={lang} itemCount={homeArtists.length}>
             {homeArtists.map((ar) => (
               <div key={ar.id} className="shelf-card-wrap">
                 <ArtistCard
@@ -1689,7 +1958,7 @@ export function MainShell({
                 />
               </div>
             ))}
-          </div>
+          </HorizontalShelf>
         </section>
       )}
     </main>

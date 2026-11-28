@@ -12,6 +12,7 @@ import { PlaybackClock } from '../bridge/playbackClock';
 import { rpc } from '../bridge/rpc';
 import { fmtTime, t, LangCode } from '../i18n/strings';
 import { Icon } from '../components/Icons';
+import { getDefaultCoverUrl } from './defaultCover';
 import { VisualizerCanvas, VizStyle } from './VisualizerCanvas';
 
 export interface VizFrame {
@@ -70,7 +71,11 @@ export function FullscreenOverlay({
       ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
       : false
   );
-  const [coverFailed, setCoverFailed] = useState(false);
+  const defaultCoverUrl = useMemo(() => getDefaultCoverUrl(), []);
+  const [resolvedCover, setResolvedCover] = useState<{ src: string; url: string }>(() => ({
+    src: '',
+    url: defaultCoverUrl
+  }));
 
   const [draggingSeek, setDraggingSeek] = useState(false);
   const [seekDragFrac, setSeekDragFrac] = useState<number | null>(null);
@@ -113,10 +118,6 @@ export function FullscreenOverlay({
     setSeekDragFrac(null);
     setDraggingSeek(false);
   }, [track.key]);
-
-  useEffect(() => {
-    setCoverFailed(false);
-  }, [track.coverUrl]);
 
   // Match fullscreen-web reduced motion & compact threshold (<1000px || <560px)
   useEffect(() => {
@@ -211,16 +212,49 @@ export function FullscreenOverlay({
     player.setEnableBlur(!reducedMotion);
   }, [reducedMotion]);
 
-  // Update background album art
+  // Probe track cover once and feed either the decoded image or the unified default cover
+  // to AMLL MeshGradientRenderer (prevents blank black screen and 5x 404 retry loops).
   useEffect(() => {
-    const bg = bgRef.current;
-    const src = track.coverUrl || '';
-    if (!visible || !bg) return;
-    if (src !== lastCoverRef.current) {
-      lastCoverRef.current = src;
-      void bg.setAlbum(src).catch(() => {});
+    if (!visible) return;
+    const rawUrl = track.coverUrl || '';
+    const pushBg = (key: string, source: string | HTMLImageElement) => {
+      const bg = bgRef.current;
+      if (!bg || lastCoverRef.current === key) return;
+      lastCoverRef.current = key;
+      void bg.setAlbum(source).catch(() => {});
+    };
+
+    if (!rawUrl) {
+      setResolvedCover({ src: '', url: defaultCoverUrl });
+      pushBg(defaultCoverUrl, defaultCoverUrl);
+      return;
     }
-  }, [visible, track.coverUrl]);
+
+    if (lastCoverRef.current === '') {
+      pushBg(defaultCoverUrl, defaultCoverUrl);
+    }
+
+    let cancelled = false;
+    const probe = new Image();
+    probe.crossOrigin = 'anonymous';
+    probe.onload = () => {
+      if (cancelled) return;
+      setResolvedCover({ src: rawUrl, url: rawUrl });
+      pushBg(rawUrl, probe);
+    };
+    probe.onerror = () => {
+      if (cancelled) return;
+      setResolvedCover({ src: rawUrl, url: defaultCoverUrl });
+      pushBg(defaultCoverUrl, defaultCoverUrl);
+    };
+    probe.src = rawUrl;
+
+    return () => {
+      cancelled = true;
+      probe.onload = null;
+      probe.onerror = null;
+    };
+  }, [visible, track.coverUrl, defaultCoverUrl]);
 
   // Sync background & lyric player playback state
   useEffect(() => {
@@ -387,7 +421,7 @@ export function FullscreenOverlay({
       <button
         type="button"
         className={`fs-transport-btn sm ${playback.shuffle ? 'active' : ''}`}
-        aria-label="Shuffle"
+        aria-label={t(lang, 'btn.shuffle')}
         aria-pressed={playback.shuffle}
         onClick={(e) => {
           (e.currentTarget as HTMLButtonElement).blur();
@@ -399,7 +433,7 @@ export function FullscreenOverlay({
       <button
         type="button"
         className="fs-transport-btn md"
-        aria-label="Previous track"
+        aria-label={t(lang, 'aria.prev_track')}
         onClick={(e) => {
           (e.currentTarget as HTMLButtonElement).blur();
           void rpc('playback.ctrl', { act: 'prev' });
@@ -410,7 +444,7 @@ export function FullscreenOverlay({
       <button
         type="button"
         className="fs-transport-btn lg"
-        aria-label={isPlayingActive ? 'Pause' : 'Play'}
+        aria-label={isPlayingActive ? t(lang, 'btn.pause') : t(lang, 'btn.play')}
         onClick={(e) => {
           (e.currentTarget as HTMLButtonElement).blur();
           void rpc('playback.ctrl', { act: 'play' });
@@ -421,7 +455,7 @@ export function FullscreenOverlay({
       <button
         type="button"
         className="fs-transport-btn md"
-        aria-label="Next track"
+        aria-label={t(lang, 'aria.next_track')}
         onClick={(e) => {
           (e.currentTarget as HTMLButtonElement).blur();
           void rpc('playback.ctrl', { act: 'next' });
@@ -432,7 +466,7 @@ export function FullscreenOverlay({
       <button
         type="button"
         className={`fs-transport-btn sm ${playback.repeat > 0 ? 'active' : ''}`}
-        aria-label="Repeat mode"
+        aria-label={t(lang, 'aria.repeat_mode')}
         aria-pressed={playback.repeat > 0}
         onClick={(e) => {
           (e.currentTarget as HTMLButtonElement).blur();
@@ -444,21 +478,53 @@ export function FullscreenOverlay({
     </div>
   );
 
+  const onSeekKeyDown = (e: JSX.TargetedKeyboardEvent<HTMLDivElement>) => {
+    if (!hasTrack || duration <= 0) return;
+    let targetSec: number | null = null;
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') targetSec = Math.max(0, shownSec - 5);
+    else if (e.key === 'ArrowRight' || e.key === 'ArrowUp') targetSec = Math.min(duration, shownSec + 5);
+    else if (e.key === 'PageDown') targetSec = Math.max(0, shownSec - 15);
+    else if (e.key === 'PageUp') targetSec = Math.min(duration, shownSec + 15);
+    else if (e.key === 'Home') targetSec = 0;
+    else if (e.key === 'End') targetSec = duration;
+    if (targetSec !== null) {
+      e.preventDefault();
+      void rpc('playback.seek', { key: track.key, time: targetSec });
+    }
+  };
+
+  const onVolKeyDown = (e: JSX.TargetedKeyboardEvent<HTMLDivElement>) => {
+    let nextVol: number | null = null;
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') nextVol = clamp01(volFrac - 0.05);
+    else if (e.key === 'ArrowRight' || e.key === 'ArrowUp') nextVol = clamp01(volFrac + 0.05);
+    else if (e.key === 'PageDown') nextVol = clamp01(volFrac - 0.1);
+    else if (e.key === 'PageUp') nextVol = clamp01(volFrac + 0.1);
+    else if (e.key === 'Home') nextVol = 0;
+    else if (e.key === 'End') nextVol = 1;
+    if (nextVol !== null) {
+      e.preventDefault();
+      void rpc('playback.volume', { pos: nextVol });
+    }
+  };
+
   const renderSeekSection = () => (
     <div className="fs-seek-section">
       <div
         ref={seekBarRef}
         className={`fs-slider-track fs-seek-track ${draggingSeek ? 'dragging' : ''}`}
         role="slider"
-        tabIndex={-1}
-        aria-label="Seek"
+        tabIndex={0}
+        aria-label={t(lang, 'aria.seek')}
         aria-valuemin={0}
         aria-valuemax={Math.round(duration)}
         aria-valuenow={Math.round(hasTrack ? shownSec : 0)}
+        aria-valuetext={fmtTime(hasTrack ? shownSec : 0)}
+        aria-disabled={!hasTrack || duration <= 0}
         onPointerDown={onSeekDown}
         onPointerMove={onSeekMove}
         onPointerUp={finishSeek}
         onPointerCancel={finishSeek}
+        onKeyDown={onSeekKeyDown}
       >
         <div className="fs-slider-rail">
           <div className="fs-slider-fill" style={{ width: `${((hasTrack ? seekFrac : 0) * 100).toFixed(3)}%` }} />
@@ -480,15 +546,17 @@ export function FullscreenOverlay({
         ref={volBarRef}
         className={`fs-slider-track fs-vol-track ${draggingVol ? 'dragging' : ''}`}
         role="slider"
-        tabIndex={-1}
-        aria-label="Volume"
+        tabIndex={0}
+        aria-label={t(lang, 'aria.volume')}
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={Math.round(volFrac * 100)}
+        aria-valuetext={`${Math.round(volFrac * 100)}%`}
         onPointerDown={onVolDown}
         onPointerMove={onVolMove}
         onPointerUp={finishVol}
         onPointerCancel={finishVol}
+        onKeyDown={onVolKeyDown}
       >
         <div className="fs-slider-rail">
           <div className="fs-slider-fill" style={{ width: `${(volFrac * 100).toFixed(2)}%` }} />
@@ -497,15 +565,21 @@ export function FullscreenOverlay({
     </div>
   );
 
-  const showImg = Boolean(track.coverUrl) && !coverFailed;
+  const effectiveCoverUrl =
+    track.coverUrl && resolvedCover.src === track.coverUrl ? resolvedCover.url : defaultCoverUrl;
+  const onCoverImgError = () => {
+    if (track.coverUrl && effectiveCoverUrl !== defaultCoverUrl) {
+      setResolvedCover({ src: track.coverUrl, url: defaultCoverUrl });
+    }
+  };
   const lyricsHeading =
     lyrics.heading || (track.source === 'navidrome' ? t(lang, 'lyrics.heading_nv') : t(lang, 'lyrics.heading'));
 
   return (
-    <div className="fs-overlay" role="region" aria-label="Fullscreen player" onWheel={onOverlayWheel}>
+    <div className="fs-overlay" role="region" aria-label={t(lang, 'aria.fullscreen_player')} onWheel={onOverlayWheel}>
       <div
         className="fs-bg-fallback"
-        style={track.coverUrl ? { backgroundImage: `url("${track.coverUrl}")`, opacity: 1 } : undefined}
+        style={{ backgroundImage: `url("${effectiveCoverUrl}")`, opacity: 1 }}
         aria-hidden="true"
       />
       <div ref={bgHostRef} className="fs-bg-layer" aria-hidden="true" />
@@ -564,19 +638,13 @@ export function FullscreenOverlay({
           <main className="fs-viz-stage">
             <div className="fs-viz-head">
               <div className="fs-viz-mini-np">
-                {showImg ? (
-                  <img
-                    className="fs-viz-mini-cover"
-                    src={track.coverUrl}
-                    alt=""
-                    crossOrigin="anonymous"
-                    onError={() => setCoverFailed(true)}
-                  />
-                ) : (
-                  <div className="fs-viz-mini-ph">
-                    <Icon name="album" size={28} />
-                  </div>
-                )}
+                <img
+                  className="fs-viz-mini-cover"
+                  src={effectiveCoverUrl}
+                  alt=""
+                  crossOrigin="anonymous"
+                  onError={onCoverImgError}
+                />
                 <div className="fs-viz-mini-meta">
                   <div className="fs-viz-mini-title truncate">
                     {hasTrack ? track.title : t(lang, 'queue.nothing_playing')}
@@ -602,6 +670,7 @@ export function FullscreenOverlay({
                 bass={vizFrame.bass}
                 style={vizStyle}
                 track={track}
+                coverUrl={effectiveCoverUrl}
                 onToggleStyle={toggleVizStyle}
               />
             </div>
@@ -615,22 +684,13 @@ export function FullscreenOverlay({
           <main className="fs-stage">
             <section className="fs-left-col">
               <div className="fs-cover-wrap">
-                {showImg && (
-                  <img
-                    className="fs-cover-img"
-                    src={track.coverUrl}
-                    alt=""
-                    crossOrigin="anonymous"
-                    onError={() => setCoverFailed(true)}
-                  />
-                )}
-                {!showImg && (
-                  <div className="fs-cover-placeholder">
-                    <div className="fs-cover-ph-icon">
-                      <Icon name="album" size={64} />
-                    </div>
-                  </div>
-                )}
+                <img
+                  className="fs-cover-img"
+                  src={effectiveCoverUrl}
+                  alt=""
+                  crossOrigin="anonymous"
+                  onError={onCoverImgError}
+                />
               </div>
 
               <div className="fs-track-meta">

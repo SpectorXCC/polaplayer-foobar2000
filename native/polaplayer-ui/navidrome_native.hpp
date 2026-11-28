@@ -67,7 +67,7 @@ enum class Action {
     Ping, Playlists, Playlist, Search, Lyrics,
     CreatePlaylist, RenamePlaylist, DeletePlaylist, AddSong, RemoveSong,
     Song, Cover,
-    AlbumList, AlbumDetail, Artists, ArtistDetail, Starred, RandomSongs, SearchAll,
+    AlbumList, AlbumDetail, Artists, ArtistDetail, ArtistTopSongs, Starred, RandomSongs, SearchAll,
     Star, Unstar, Scrobble, SyncLocalPlaylist
 };
 

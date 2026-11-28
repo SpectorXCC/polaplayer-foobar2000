@@ -12,6 +12,11 @@
 
 namespace pola {
 namespace local_media {
+struct CoverExport {
+    std::wstring url;
+    std::filesystem::path file;
+};
+
 inline std::wstring decodeLyrics(std::string_view bytes, bool localCodePage) {
     if (bytes.empty() || bytes.size() > lyricsTextLimit * 2) return {};
     if (bytes.starts_with("\xFF\xFE") || bytes.starts_with("\xFE\xFF")) {
@@ -98,7 +103,7 @@ inline const wchar_t* coverExtension(const album_art_data& art) {
     return nullptr;
 }
 
-inline std::wstring writeCover(const void* data, std::size_t size, std::wstring_view extension,
+inline CoverExport writeCover(const void* data, std::size_t size, std::wstring_view extension,
         const std::filesystem::path& directory, std::wstring_view revision, std::size_t key, abort_callback& abort) {
     if (directory.empty() || !size) return {};
     abort.check();
@@ -107,6 +112,7 @@ inline std::wstring writeCover(const void* data, std::size_t size, std::wstring_
     auto filename = slot;
     filename.append(extension);
     const auto pending = directory / (slot + L".tmp");
+    auto filePath = directory / filename;
     {
         std::ofstream file(pending, std::ios::binary | std::ios::trunc);
         if (file) file.write(static_cast<const char*>(data), static_cast<std::streamsize>(size));
@@ -117,7 +123,7 @@ inline std::wstring writeCover(const void* data, std::size_t size, std::wstring_
         }
     }
     if (abort.is_aborting() ||
-            !MoveFileExW(pending.c_str(), (directory / filename).c_str(), MOVEFILE_REPLACE_EXISTING)) {
+            !MoveFileExW(pending.c_str(), filePath.c_str(), MOVEFILE_REPLACE_EXISTING)) {
         DeleteFileW(pending.c_str());
         return {};
     }
@@ -125,11 +131,14 @@ inline std::wstring writeCover(const void* data, std::size_t size, std::wstring_
     for (auto other : extensions) {
         if (other != extension) DeleteFileW((directory / (slot + std::wstring(other))).c_str());
     }
-    return L"https://cache.verdant.local/" + filename + L"?v=" +
-        std::wstring(revision) + L"-" + std::to_wstring(key);
+    return {
+        L"https://cache.verdant.local/" + filename + L"?v=" +
+            std::wstring(revision) + L"-" + std::to_wstring(key),
+        std::move(filePath)
+    };
 }
 
-inline std::wstring exportCover(const metadb_handle_ptr& track, const std::filesystem::path& directory,
+inline CoverExport exportCover(const metadb_handle_ptr& track, const std::filesystem::path& directory,
         std::wstring_view revision, std::size_t key, abort_callback& abort) {
     if (directory.empty()) return {};
     const auto ids = pfc::list_single_ref_t<GUID>(album_art_ids::cover_front);
@@ -139,7 +148,7 @@ inline std::wstring exportCover(const metadb_handle_ptr& track, const std::files
     if (art.is_empty() || !art->size() || art->size() > coverLimit) return {};
     const auto extension = coverExtension(*art.get_ptr());
     return extension ? writeCover(art->data(), art->size(), extension, directory, revision, key, abort)
-        : std::wstring{};
+        : CoverExport{};
 }
 }
 
@@ -147,7 +156,7 @@ class LocalMedia {
 public:
     struct Update {
         std::optional<Lyrics> lyrics;
-        std::optional<std::wstring> cover;
+        std::optional<local_media::CoverExport> cover;
     };
 
     ~LocalMedia() { cancel(); }
@@ -254,7 +263,7 @@ private:
                     state->update.lyrics = std::move(lyrics);
             }
 
-            std::wstring cover;
+            local_media::CoverExport cover;
             try {
                 if (!canceled()) {
                     if (job->track.is_valid())

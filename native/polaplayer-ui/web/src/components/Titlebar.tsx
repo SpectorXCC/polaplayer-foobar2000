@@ -63,7 +63,7 @@ export function Titlebar({
             <Icon name="chevron" size={13} />
           </button>
         ) : (
-          <nav className="tb-menus" aria-label="Application menu">
+          <nav className="tb-menus" aria-label={t(lang, 'aria.app_menu')}>
             <button type="button" className="tb-menu-btn" onClick={(e) => openRootMenu('file', e)}>
               {t(lang, 'menu.file')}
             </button>
@@ -93,7 +93,7 @@ export function Titlebar({
         <button
           type="button"
           className="tb-cap-btn"
-          aria-label="Minimize"
+          aria-label={t(lang, 'aria.minimize')}
           onClick={() => void rpc('chrome.minimize')}
         >
           <svg viewBox="0 0 10 10" width="10" height="10" aria-hidden="true">
@@ -104,7 +104,7 @@ export function Titlebar({
         <button
           type="button"
           className="tb-cap-btn"
-          aria-label={maximized ? 'Restore' : 'Maximize'}
+          aria-label={maximized ? t(lang, 'aria.restore') : t(lang, 'aria.maximize')}
           onClick={() => void rpc('chrome.toggleMaximize')}
           onContextMenu={(e) => {
             e.preventDefault();
@@ -126,7 +126,7 @@ export function Titlebar({
         <button
           type="button"
           className="tb-cap-btn close"
-          aria-label="Close"
+          aria-label={t(lang, 'btn.close')}
           onClick={() => void rpc('chrome.close')}
         >
           <svg viewBox="0 0 10 10" width="10" height="10" aria-hidden="true">

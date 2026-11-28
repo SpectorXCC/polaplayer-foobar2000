@@ -51,6 +51,30 @@ inline int scaleDpi(int dip, int dpi) {
     return MulDiv(dip, dpi, 96);
 }
 
+inline COLORREF canvasColor(bool light, bool fullscreen) {
+    return fullscreen ? RGB(18, 18, 18) : (light ? RGB(232, 232, 236) : RGB(24, 26, 28));
+}
+
+inline COLORREF titlebarColor(bool light) {
+    return light ? RGB(239, 239, 242) : RGB(32, 34, 37);
+}
+
+inline void applyDwmBorder(HWND hwnd, bool light, bool fullscreen, bool active) {
+    DWORD color = DWMWA_COLOR_NONE;
+    if (!fullscreen && !IsZoomed(hwnd)) {
+        const auto neutral = light ? RGB(189, 192, 198) : RGB(65, 69, 75);
+        color = neutral;
+        DWORD accent = 0;
+        BOOL opaque = FALSE;
+        if (active && SUCCEEDED(DwmGetColorizationColor(&accent, &opaque))) {
+            const auto mix = [](UINT base, UINT tint) { return (base + tint) / 2; };
+            color = RGB(mix(GetRValue(neutral), (accent >> 16) & 255),
+                mix(GetGValue(neutral), (accent >> 8) & 255), mix(GetBValue(neutral), accent & 255));
+        }
+    }
+    DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &color, sizeof(color));
+}
+
 inline void applyDwmTheme(HWND hwnd, bool light, bool fullscreen) {
     if (!hwnd || !IsWindow(hwnd)) return;
 
@@ -60,28 +84,22 @@ inline void applyDwmTheme(HWND hwnd, bool light, bool fullscreen) {
     BOOL dark = (light && !fullscreen) ? FALSE : TRUE;
     DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
 
-    COLORREF canvasCol = (light && !fullscreen) ? RGB(232, 232, 236) : RGB(0, 0, 0);
-    DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, &canvasCol, sizeof(canvasCol));
-
-    DWORD borderVal = fullscreen
-        ? DWMWA_COLOR_NONE
-        : static_cast<DWORD>(light ? RGB(200, 200, 206) : RGB(42, 42, 42));
-    DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &borderVal, sizeof(borderVal));
+    const COLORREF caption = fullscreen ? canvasColor(light, true) : titlebarColor(light);
+    DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, &caption, sizeof(caption));
+    applyDwmBorder(hwnd, light, fullscreen, GetForegroundWindow() == hwnd);
 
     MARGINS m = {0, 0, 0, 0};
     DwmExtendFrameIntoClientArea(hwnd, &m);
 }
 
+inline int resizeInset(HWND hwnd, bool fullscreen) {
+    return fullscreen || IsZoomed(hwnd) ? 0 : scaleDpi(2, windowDpi(hwnd));
+}
+
 inline void syncWebViewInsets(HWND hwnd, bool fullscreen) {
     if (!hwnd || !IsWindow(hwnd)) return;
-    if (fullscreen || IsZoomed(hwnd)) {
-        WvSetInsets(0, 0, 0, 0);
-        return;
-    }
-    const int dpi = windowDpi(hwnd);
-    const int side = scaleDpi(4, dpi);
-    const int top = scaleDpi(3, dpi);
-    WvSetInsets(side, top, side, side);
+    const int inset = resizeInset(hwnd, fullscreen);
+    WvSetInsets(inset, inset, inset, inset);
 }
 
 inline LRESULT handleNcCalcSize(HWND hwnd, WPARAM wParam, LPARAM lParam, bool fullscreen) {

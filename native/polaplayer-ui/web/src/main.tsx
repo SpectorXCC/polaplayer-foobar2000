@@ -22,6 +22,7 @@ import {
 import { onHostEvent, rpc, signalReady } from './bridge/rpc';
 import { PlaybackClock } from './bridge/playbackClock';
 import { t } from './i18n/strings';
+import { Icon } from './components/Icons';
 import { Titlebar } from './components/Titlebar';
 import { MainRoute, Sidebar } from './components/Sidebar';
 import { RightPane } from './components/RightPane';
@@ -143,14 +144,23 @@ function App(): JSX.Element {
   const [toast, setToast] = useState<{ text: string; kind: string } | null>(null);
   const toastTimerRef = useRef<number>(0);
   const prevSourceRef = useRef<{ source: 'local' | 'navidrome'; serverId: string } | null>(null);
+  const shellMainRef = useRef<HTMLDivElement>(null);
   const [popupMenu, setPopupMenu] = useState<{ x: number; y: number; items: PopupMenuItem[] } | null>(null);
 
   const isNavDrawer = vp.w < 700;
   const isRightDrawer = vp.w < 1120;
   const isCompactMenu = vp.w < 560;
-  const isCompactVol = vp.w < 1200;
+  const isCompactVol = vp.w < 920;
   const isNarrowBar = vp.w < 640;
   const isShortWindow = vp.h < 560;
+
+  useEffect(() => {
+    if (!isNavDrawer && navDrawerOpen) setNavDrawerOpen(false);
+  }, [isNavDrawer, navDrawerOpen]);
+
+  useEffect(() => {
+    if (!isRightDrawer && rightDrawerOpen) setRightDrawerOpen(false);
+  }, [isRightDrawer, rightDrawerOpen]);
 
   // Apply theme & language to <html>
   useEffect(() => {
@@ -158,6 +168,25 @@ function App(): JSX.Element {
     document.documentElement.dataset.theme = theme;
     document.documentElement.lang = settings.language === 'zh-CN' ? 'zh-CN' : 'en';
   }, [settings.light, settings.language, winState.fullscreen]);
+
+  // Keep background main UI inert while fullscreen overlay is active
+  useEffect(() => {
+    const el = shellMainRef.current;
+    if (!el) return;
+    el.inert = winState.fullscreen;
+    if (winState.fullscreen) {
+      el.setAttribute('inert', '');
+      if (document.activeElement instanceof HTMLElement && el.contains(document.activeElement)) {
+        document.activeElement.blur();
+      }
+      window.requestAnimationFrame(() => {
+        const fsFocusTarget = document.getElementById('btn-exit');
+        fsFocusTarget?.focus();
+      });
+    } else {
+      el.removeAttribute('inert');
+    }
+  }, [winState.fullscreen]);
 
   // Viewport tracking
   useEffect(() => {
@@ -169,7 +198,9 @@ function App(): JSX.Element {
   const showToastMsg = useCallback((text: string, kind = 'info') => {
     setToast({ text, kind });
     window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToast(null), 3800);
+    if (kind !== 'error') {
+      toastTimerRef.current = window.setTimeout(() => setToast(null), 3800);
+    }
   }, []);
 
   // Host RPC events
@@ -529,6 +560,11 @@ function App(): JSX.Element {
 
   return (
     <div className="app-shell">
+      <div
+        ref={shellMainRef}
+        className="app-shell-main"
+        aria-hidden={winState.fullscreen ? 'true' : undefined}
+      >
       <Titlebar
         lang={lang}
         maximized={winState.maximized}
@@ -612,6 +648,7 @@ function App(): JSX.Element {
         }}
         onEnterFullscreen={() => void rpc('fullscreen.enter', { view: 'lyrics' })}
       />
+      </div>
 
       <FullscreenOverlay
         visible={winState.fullscreen}
@@ -712,8 +749,22 @@ function App(): JSX.Element {
       )}
 
       {toast && (
-        <div className={`toast-banner ${toast.kind}`} role="status">
-          {toast.text}
+        <div
+          className={`toast-banner ${toast.kind}`}
+          role={toast.kind === 'error' ? 'alert' : 'status'}
+          aria-live={toast.kind === 'error' ? 'assertive' : 'polite'}
+        >
+          <span>{toast.text}</span>
+          {toast.kind === 'error' && (
+            <button
+              type="button"
+              className="toast-close-btn"
+              aria-label={t(lang, 'btn.close')}
+              onClick={() => setToast(null)}
+            >
+              <Icon name="close" size={14} />
+            </button>
+          )}
         </div>
       )}
     </div>
