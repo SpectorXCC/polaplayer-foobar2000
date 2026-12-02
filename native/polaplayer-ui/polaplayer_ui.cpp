@@ -26,7 +26,7 @@
 #include "fft_stream.hpp"
 #include "taskbar_preview.hpp"
 
-DECLARE_COMPONENT_VERSION("PolaPlayer Native UI", "1.0.0", "Spotify-style WebView2 interface backed by foobar2000 SDK services.");
+DECLARE_COMPONENT_VERSION("PolaPlayer Native UI", "1.0.2", "Spotify-style WebView2 interface backed by foobar2000 SDK services.");
 VALIDATE_COMPONENT_FILENAME("foo_ui_polaplayer.dll");
 
 namespace {
