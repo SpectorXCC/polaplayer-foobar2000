@@ -40,6 +40,8 @@ function barFraction(el: HTMLElement, clientX: number): number {
   return rect.width > 0 ? clamp01((clientX - rect.left) / rect.width) : 0;
 }
 
+const LYRIC_SETTLE_MS = 1800;
+
 export function FullscreenOverlay({
   visible,
   view,
@@ -56,6 +58,8 @@ export function FullscreenOverlay({
   const staticLyricsRef = useRef<HTMLDivElement>(null);
   const bgRef = useRef<BackgroundRender<MeshGradientRenderer> | null>(null);
   const playerRef = useRef<DomLyricPlayer | null>(null);
+  const lastLyricTimeRef = useRef(0);
+  const wakeLyricFramesRef = useRef<(() => void) | null>(null);
   const seekBarRef = useRef<HTMLDivElement>(null);
   const volBarRef = useRef<HTMLDivElement>(null);
 
@@ -130,6 +134,7 @@ export function FullscreenOverlay({
     const onResize = () => {
       setCompact(window.innerWidth < 1000 || window.innerHeight < 560);
       playerRef.current?.onResize();
+      wakeLyricFramesRef.current?.();
     };
     onResize();
     window.addEventListener('resize', onResize);
@@ -210,6 +215,7 @@ export function FullscreenOverlay({
     player.setEnableSpring(!reducedMotion);
     player.setEnableScale(!reducedMotion);
     player.setEnableBlur(!reducedMotion);
+    wakeLyricFramesRef.current?.();
   }, [reducedMotion]);
 
   // Probe track cover once and feed either the decoded image or the unified default cover
@@ -283,52 +289,80 @@ export function FullscreenOverlay({
     if (!visible || !player || !showLyricsCol) return;
     if (hasSyncedLyrics) {
       const curMs = Math.round(clock.at(performance.now()));
+      lastLyricTimeRef.current = curMs;
       player.setLyricLines(amllLines, curMs);
       player.resetScroll();
       player.onResize();
       player.setCurrentTime(curMs, true);
       player.update(0);
+      wakeLyricFramesRef.current?.();
     } else {
       player.setLyricLines([], 0);
     }
   }, [visible, showLyricsCol, hasSyncedLyrics, amllLines, clock]);
 
-  // 60fps animation frame driving DomLyricPlayer + smooth seek clock
+  // Playback drives both clocks. While paused, only a settling burst animates the lyrics.
   useEffect(() => {
     if (!visible) return;
     let raf = 0;
-    let lastPerf = performance.now();
+    let lastPerf = 0;
+    let settleUntil = 0;
+    const animateLyrics = showLyricsCol && hasSyncedLyrics;
+
+    const queueFrame = () => {
+      if (raf) return;
+      lastPerf = performance.now();
+      raf = window.requestAnimationFrame(frame);
+    };
 
     const frame = (now: number) => {
       raf = 0;
       const dt = Math.max(0, Math.min(100, now - lastPerf));
       lastPerf = now;
       const ms = clock.at(now);
-      setLiveSec(ms / 1000);
+      if (isPlayingActive) setLiveSec(ms / 1000);
 
-      const player = playerRef.current;
-      if (player && showLyricsCol && hasSyncedLyrics) {
-        if (isPlayingActive) player.setCurrentTime(Math.round(ms), false);
+      const player = animateLyrics ? playerRef.current : null;
+      if (player) {
+        if (isPlayingActive) {
+          // AMLL treats backwards timestamps as seeks, including small corrections after resuming.
+          const currentMs = Math.max(lastLyricTimeRef.current, Math.round(ms));
+          lastLyricTimeRef.current = currentMs;
+          player.setCurrentTime(currentMs);
+        }
         player.update(dt);
       }
-      if (isPlayingActive) {
+      if (isPlayingActive || now < settleUntil) {
         raf = window.requestAnimationFrame(frame);
       }
     };
 
-    const initMs = clock.at(performance.now());
-    setLiveSec(initMs / 1000);
-    if (playerRef.current && showLyricsCol && hasSyncedLyrics) {
-      playerRef.current.setCurrentTime(Math.round(initMs), true);
-      playerRef.current.update(0);
-    }
-    if (isPlayingActive) {
-      raf = window.requestAnimationFrame(frame);
-    }
+    const wakeLyricFrames = () => {
+      settleUntil = performance.now() + LYRIC_SETTLE_MS;
+      queueFrame();
+    };
+    wakeLyricFramesRef.current = animateLyrics ? wakeLyricFrames : null;
+
+    setLiveSec(clock.at(performance.now()) / 1000);
+    if (isPlayingActive) queueFrame();
+    else if (animateLyrics) wakeLyricFrames();
+
     return () => {
       if (raf) window.cancelAnimationFrame(raf);
+      wakeLyricFramesRef.current = null;
     };
-  }, [visible, showLyricsCol, hasSyncedLyrics, isPlayingActive, playback.time, playback.length, clock]);
+  }, [visible, showLyricsCol, hasSyncedLyrics, isPlayingActive, clock]);
+
+  useEffect(() => {
+    if (!visible || (isPlayingActive && !playback.seek)) return;
+    const currentMs = Math.round(clock.at(performance.now()));
+    setLiveSec(currentMs / 1000);
+    if (playback.seek && showLyricsCol && hasSyncedLyrics && playerRef.current) {
+      lastLyricTimeRef.current = currentMs;
+      playerRef.current.setCurrentTime(currentMs, true);
+      wakeLyricFramesRef.current?.();
+    }
+  }, [visible, showLyricsCol, hasSyncedLyrics, isPlayingActive, playback, clock]);
 
   if (!visible) return null;
 
@@ -406,6 +440,7 @@ export function FullscreenOverlay({
     ) {
       const staticEl = staticLyricsRef.current;
       if (hasSyncedLyrics || (staticEl && staticEl.scrollHeight > staticEl.clientHeight)) {
+        if (hasSyncedLyrics) wakeLyricFramesRef.current?.();
         return;
       }
     }
